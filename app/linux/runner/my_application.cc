@@ -19,6 +19,98 @@ static void first_frame_cb(MyApplication* self, FlView* view) {
   gtk_widget_show(gtk_widget_get_toplevel(GTK_WIDGET(view)));
 }
 
+// Keeping the picture the size of the window when the screen scale changes.
+//
+// On Wayland, Flutter 3.50 draws the window through a subsurface and tells the
+// compositor its pixel scale once, when it makes the subsurface. GTK 3 often
+// makes the window at scale 1 and only moves to the screen's real scale (2 on
+// a HiDPI screen, or a fractionally scaled one) a moment later, and a window
+// dragged to a screen with another scale changes too. Flutter then draws at the
+// new size, but the compositor still shows what it draws at the old scale: on a
+// 2x screen the app came out twice the size of its window and spilled out of
+// the frame. This is https://github.com/flutter/flutter/issues/196476.
+//
+// Until Flutter fixes it, the subsurface is made again whenever the scale
+// changes, which makes it at the new scale. Anything but Flutter's Wayland
+// renderer (X11, a future Flutter that handles this itself) has no such widget,
+// and this does nothing. Take it out once Flutter ships the fix.
+
+// The class of the widget that owns the subsurface.
+static const char kSubsurfaceRenderer[] = "FlViewRendererSubsurface";
+
+// Set on the view while a rebuild is waiting for the main loop.
+static const char kRebuildPending[] = "promptly-subsurface-rebuild-pending";
+
+// Looks for the subsurface renderer in @widget and what is inside it.
+static void find_subsurface_renderer(GtkWidget* widget, gpointer found) {
+  GtkWidget** result = static_cast<GtkWidget**>(found);
+  if (*result != nullptr) {
+    return;
+  }
+  if (g_strcmp0(G_OBJECT_TYPE_NAME(widget), kSubsurfaceRenderer) == 0) {
+    *result = widget;
+    return;
+  }
+  if (GTK_IS_CONTAINER(widget)) {
+    gtk_container_forall(GTK_CONTAINER(widget), find_subsurface_renderer,
+                         found);
+  }
+}
+
+// Makes the renderer's subsurface again, at the scale the window has now.
+static gboolean rebuild_subsurface_cb(gpointer user_data) {
+  GtkWidget* view = GTK_WIDGET(user_data);
+
+  GtkWidget* renderer = nullptr;
+  find_subsurface_renderer(view, &renderer);
+  if (renderer != nullptr && gtk_widget_get_realized(renderer)) {
+    // FlView starts the engine when the renderer is realized, and that must
+    // happen once: keep it out of this realize, which only makes a new
+    // subsurface.
+    const GSignalMatchType match =
+        static_cast<GSignalMatchType>(G_SIGNAL_MATCH_ID | G_SIGNAL_MATCH_DATA);
+    const guint realize = g_signal_lookup("realize", GTK_TYPE_WIDGET);
+    const guint blocked = g_signal_handlers_block_matched(
+        renderer, match, realize, 0, nullptr, nullptr, view);
+
+    // If that handler is not there, this Flutter starts its engine some other
+    // way, and realizing the renderer again could start it twice: leave the
+    // window as it is.
+    if (blocked > 0) {
+      const gboolean was_mapped = gtk_widget_get_mapped(renderer);
+      // Unrealizing drops the subsurface, realizing makes a new one at the
+      // current scale and asks Flutter for a frame to put in it.
+      gtk_widget_unrealize(renderer);
+      if (was_mapped) {
+        gtk_widget_map(renderer);
+      } else {
+        gtk_widget_realize(renderer);
+      }
+
+      g_signal_handlers_unblock_matched(renderer, match, realize, 0, nullptr,
+                                        nullptr, view);
+    }
+  }
+
+  // Cleared last so a scale change announced during the rebuild is not queued
+  // again.
+  g_object_set_data(G_OBJECT(view), kRebuildPending, nullptr);
+  return G_SOURCE_REMOVE;
+}
+
+// Called when the scale of the window changes.
+static void scale_factor_changed_cb(GObject* view,
+                                    GParamSpec* pspec,
+                                    gpointer user_data) {
+  if (g_object_get_data(view, kRebuildPending) != nullptr) {
+    return;
+  }
+  g_object_set_data(view, kRebuildPending, GINT_TO_POINTER(1));
+  // Wait for the main loop: GTK is still in the middle of the change.
+  g_idle_add_full(G_PRIORITY_DEFAULT_IDLE, rebuild_subsurface_cb,
+                  g_object_ref(view), g_object_unref);
+}
+
 // Implements GApplication::activate.
 static void my_application_activate(GApplication* application) {
   MyApplication* self = MY_APPLICATION(application);
@@ -96,6 +188,8 @@ static void my_application_activate(GApplication* application) {
   g_signal_connect_swapped(view, "first-frame", G_CALLBACK(first_frame_cb),
                            self);
   gtk_widget_realize(GTK_WIDGET(view));
+  g_signal_connect(view, "notify::scale-factor",
+                   G_CALLBACK(scale_factor_changed_cb), nullptr);
 
   fl_register_plugins(FL_PLUGIN_REGISTRY(view));
 
