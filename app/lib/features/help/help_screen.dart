@@ -32,7 +32,7 @@ class HelpScreen extends ConsumerWidget {
           const HelpSection(
             title: 'Getting started',
             children: [
-              HelpStep(1, 'Add a host', 'Hosts, then the plus. Label, address, user and how to log in: a password, a key, or whatever the server asks.'),
+              HelpStep(1, 'Add a host', 'Hosts, then Add. Label, address, user and how to log in: a password, a key, or whatever the server asks.'),
               HelpStep(2, 'Connect', 'Tap the host. The first time, Promptly shows the server\'s key fingerprint and asks you to trust it.'),
               HelpStep(3, 'Keep a key', 'Keys generates an ed25519 key in one tap, or imports one you have. Copy the public half onto the server.'),
               HelpStep(4, 'Save a command', 'Snippets keep the commands you type all the time. Write {{name}} for the parts that change.'),

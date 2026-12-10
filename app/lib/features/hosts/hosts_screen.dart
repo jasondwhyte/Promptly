@@ -458,9 +458,11 @@ class _HostsScreenState extends ConsumerState<HostsScreen> {
   }
 }
 
-/// The Hosts title with the add button beside it, level with the title. The
-/// sync status shares the row when the window is wide enough to show it whole,
-/// and sits under the title when it is not.
+/// The Hosts title with the add button beside it, level with the title. On a
+/// wide window the sync status shares the row, in the space between them (it
+/// is cut short with "…" if it does not fit). On a narrow one the title and
+/// button keep the row and the status goes under the title, where it has the
+/// whole width.
 class _HostsHeader extends StatelessWidget {
   const _HostsHeader({required this.sync, required this.onAdd});
 
@@ -468,7 +470,7 @@ class _HostsHeader extends StatelessWidget {
   final VoidCallback onAdd;
 
   /// A row narrower than this (at the usual text size) puts the sync status
-  /// under the title; the longest messages need about this much.
+  /// under the title.
   static const _statusBesideFrom = 560.0;
 
   @override
@@ -491,28 +493,34 @@ class _HostsHeader extends StatelessWidget {
     );
     return LayoutBuilder(
       builder: (context, constraints) {
-        final statusBeside = constraints.maxWidth >= _statusBesideFrom * textScale;
+        if (constraints.maxWidth >= _statusBesideFrom * textScale) {
+          return Padding(
+            padding: const EdgeInsets.fromLTRB(20, 20, 20, 12),
+            child: Row(
+              children: [
+                Text('Hosts', style: PageHeader.titleStyle(context)),
+                Expanded(
+                  child: Align(
+                    alignment: Alignment.centerRight,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      child: _SyncStatusLink(sync: sync),
+                    ),
+                  ),
+                ),
+                addButton,
+              ],
+            ),
+          );
+        }
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            PageHeader(
-              title: 'Hosts',
-              trailing: statusBeside
-                  ? Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Flexible(child: _SyncStatusLink(sync: sync)),
-                        const SizedBox(width: 12),
-                        addButton,
-                      ],
-                    )
-                  : addButton,
+            PageHeader(title: 'Hosts', trailing: addButton),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 0, 14, 4),
+              child: Align(alignment: Alignment.centerLeft, child: _SyncStatusLink(sync: sync)),
             ),
-            if (!statusBeside)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(14, 0, 14, 4),
-                child: Align(alignment: Alignment.centerLeft, child: _SyncStatusLink(sync: sync)),
-              ),
           ],
         );
       },

@@ -73,21 +73,19 @@ class PageHeader extends StatelessWidget {
   final Widget? leading;
   final Widget? trailing;
 
-  static TextStyle _titleStyle(PromptlyTokens t) => TextStyle(
+  /// The big title's text style, for a header that lays its own row out.
+  static TextStyle titleStyle(BuildContext context) => TextStyle(
         fontSize: 28,
         fontWeight: FontWeight.w700,
         letterSpacing: -0.5,
-        color: t.text,
+        color: context.tokens.text,
       );
 
   /// How tall the title is on one line, at the user's text size. A button
   /// beside the title can use it as its height, so the two line up.
   static double titleHeight(BuildContext context) {
     final painter = TextPainter(
-      text: TextSpan(
-        text: 'Hg',
-        style: DefaultTextStyle.of(context).style.merge(_titleStyle(context.tokens)),
-      ),
+      text: TextSpan(text: 'Hg', style: DefaultTextStyle.of(context).style.merge(titleStyle(context))),
       textDirection: TextDirection.ltr,
       textScaler: MediaQuery.textScalerOf(context),
     )..layout();
@@ -98,7 +96,6 @@ class PageHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final t = context.tokens;
     return Padding(
       padding: const EdgeInsets.fromLTRB(20, 20, 20, 12),
       // A Wrap, not a Row: with large text the actions drop below the title
@@ -117,7 +114,7 @@ class PageHeader extends StatelessWidget {
                 child: FittedBox(
                   fit: BoxFit.scaleDown,
                   alignment: Alignment.centerLeft,
-                  child: Text(title, style: _titleStyle(t)),
+                  child: Text(title, style: titleStyle(context)),
                 ),
               ),
             ],
