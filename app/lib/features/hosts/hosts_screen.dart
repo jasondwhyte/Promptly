@@ -313,14 +313,6 @@ class _HostsScreenState extends ConsumerState<HostsScreen> {
         if (!didPop) _clearSelection();
       },
       child: Scaffold(
-        floatingActionButton: _selecting
-            ? null
-            : FloatingActionButton(
-                key: const Key('hosts-add'),
-                onPressed: _showAddMenu,
-                tooltip: 'Add a host, group or import',
-                child: const Icon(Icons.add),
-              ),
         body: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -332,39 +324,7 @@ class _HostsScreenState extends ConsumerState<HostsScreen> {
                 onDelete: _deleteSelected,
               )
             else
-              PageHeader(
-                title: 'Hosts',
-                trailing: InkWell(
-                  onTap: () => context.go('/settings/sync'),
-                  borderRadius: BorderRadius.circular(PromptlyTokens.controlRadius),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Container(
-                          width: 8,
-                          height: 8,
-                          decoration: BoxDecoration(
-                            color: sync != null && sync.configured
-                                ? (sync.lastError == null ? t.accent : t.warning)
-                                : t.muted,
-                            shape: BoxShape.circle,
-                          ),
-                        ),
-                        const SizedBox(width: 6),
-                        Flexible(
-                          child: Text(
-                            syncSummary(sync),
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(fontSize: 12, color: t.muted),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
+              _HostsHeader(sync: sync, onAdd: _showAddMenu),
             Padding(
               padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
               child: TextField(
@@ -439,7 +399,7 @@ class _HostsScreenState extends ConsumerState<HostsScreen> {
                       : PullToSync(
                           enabled: sync?.configured ?? false,
                           child: ListView(
-                            padding: const EdgeInsets.fromLTRB(12, 0, 12, 96),
+                            padding: const EdgeInsets.fromLTRB(12, 0, 12, 16),
                             children: [
                               for (final (title, prefix, list) in shortcuts) ...[
                                 Padding(
@@ -490,6 +450,109 @@ class _HostsScreenState extends ConsumerState<HostsScreen> {
                             ],
                           ),
                         ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// The Hosts title with the add button beside it, level with the title. The
+/// sync status shares the row when the window is wide enough to show it whole,
+/// and sits under the title when it is not.
+class _HostsHeader extends StatelessWidget {
+  const _HostsHeader({required this.sync, required this.onAdd});
+
+  final SyncStatus? sync;
+  final VoidCallback onAdd;
+
+  /// A row narrower than this (at the usual text size) puts the sync status
+  /// under the title; the longest messages need about this much.
+  static const _statusBesideFrom = 560.0;
+
+  @override
+  Widget build(BuildContext context) {
+    final textScale = MediaQuery.textScalerOf(context).scale(14) / 14;
+    final addButton = Tooltip(
+      message: 'Add a host, group or import',
+      child: FilledButton.icon(
+        key: const Key('hosts-add'),
+        onPressed: onAdd,
+        icon: const Icon(Icons.add, size: 18),
+        label: const Text('Add'),
+        style: FilledButton.styleFrom(
+          minimumSize: Size(0, PageHeader.titleHeight(context)),
+          // The button is as tall as the title; padding its tap area to 48
+          // would lift it off the title's line.
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        ),
+      ),
+    );
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final statusBeside = constraints.maxWidth >= _statusBesideFrom * textScale;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            PageHeader(
+              title: 'Hosts',
+              trailing: statusBeside
+                  ? Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Flexible(child: _SyncStatusLink(sync: sync)),
+                        const SizedBox(width: 12),
+                        addButton,
+                      ],
+                    )
+                  : addButton,
+            ),
+            if (!statusBeside)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(14, 0, 14, 4),
+                child: Align(alignment: Alignment.centerLeft, child: _SyncStatusLink(sync: sync)),
+              ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+/// The sync status as a line of text with a coloured dot; a tap opens the
+/// sync settings.
+class _SyncStatusLink extends StatelessWidget {
+  const _SyncStatusLink({required this.sync});
+
+  final SyncStatus? sync;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.tokens;
+    return InkWell(
+      onTap: () => context.go('/settings/sync'),
+      borderRadius: BorderRadius.circular(PromptlyTokens.controlRadius),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 8,
+              height: 8,
+              decoration: BoxDecoration(
+                color: sync != null && sync!.configured ? (sync!.lastError == null ? t.accent : t.warning) : t.muted,
+                shape: BoxShape.circle,
+              ),
+            ),
+            const SizedBox(width: 6),
+            Flexible(
+              child: Text(
+                syncSummary(sync),
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 12, color: t.muted),
+              ),
             ),
           ],
         ),

@@ -6,6 +6,7 @@ import 'package:promptly/core/file_picker.dart';
 import 'package:promptly/core/licences.dart';
 import 'package:promptly/core/platform.dart';
 import 'package:promptly/features/sessions/sessions_screen.dart';
+import 'package:promptly/features/shell/empty_state.dart' show PageHeader;
 import 'package:promptly/features/terminal/terminal_view.dart';
 
 import 'widget_test.dart';
@@ -25,7 +26,7 @@ String forwardingHost(String id, String label, {String? group}) => hostJson(id, 
   '"port_forwards":[{"kind":"local","bind_host":"","bind_port":8080,"target_host":"db","target_port":5432,"auto":true}]',
 );
 
-/// Let a snack bar go: on the Hosts tab it sits over the add button.
+/// Let a snack bar go, so it is not in the way of the next tap.
 Future<void> waitOutSnackBar(WidgetTester tester) async {
   await tester.pump(const Duration(seconds: 5));
   await tester.pumpAndSettle();
@@ -100,6 +101,47 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('New shell'), findsOneWidget);
     // An overflow anywhere above would have failed the test.
+  });
+
+  group('hosts header', () {
+    Finder title() => find.descendant(of: find.byType(PageHeader), matching: find.text('Hosts'));
+
+    testWidgets('the add button is on the title row, as tall as the title, with the sync status beside it', (
+      tester,
+    ) async {
+      await tester.pumpWidget(app(FakeEngine()));
+      await tester.pumpAndSettle();
+      expect(find.byType(FloatingActionButton), findsNothing, reason: 'the button no longer floats over the list');
+      final heading = tester.getRect(title());
+      final add = tester.getRect(find.byKey(const Key('hosts-add')));
+      final status = tester.getRect(find.text('Vault not set up'));
+      expect(add.height, closeTo(heading.height, 1), reason: 'as tall as the title');
+      expect(add.center.dy, closeTo(heading.center.dy, 1), reason: 'level with the title');
+      expect(status.center.dy, closeTo(heading.center.dy, 1), reason: 'the status shares the row');
+      expect(add.left, greaterThan(heading.right), reason: 'to the right of the title');
+      expect(status.right, lessThanOrEqualTo(add.left), reason: 'the status is left of the button, not under it');
+      expect(add.right, lessThanOrEqualTo(tester.view.physicalSize.width));
+    });
+
+    testWidgets('on a narrow phone the button stays on the title row and the status drops below, whole', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(360, 780);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(app(FakeEngine()));
+      await tester.pumpAndSettle();
+      final heading = tester.getRect(title());
+      final add = tester.getRect(find.byKey(const Key('hosts-add')));
+      final status = tester.getRect(find.text('Vault not set up'));
+      expect(add.center.dy, closeTo(heading.center.dy, 1), reason: 'level with the title');
+      expect(add.right, lessThanOrEqualTo(360));
+      expect(status.top, greaterThanOrEqualTo(heading.bottom), reason: 'under the title');
+      expect(status.right, lessThanOrEqualTo(360));
+      await tester.tap(find.byKey(const Key('hosts-add')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('add-host')), findsOneWidget, reason: 'the button still opens the add menu');
+    });
   });
 
   group('hosts list', () {
@@ -338,6 +380,8 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('move-to-none')));
       await tester.pumpAndSettle();
+      // The header is taller at this size, so the "Took 1 host…" snack bar now sits over the next row.
+      await waitOutSnackBar(tester);
       await tester.longPress(find.byKey(const Key('host-row-h3')));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('hosts-delete')));
