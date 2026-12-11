@@ -2,10 +2,13 @@ import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:promptly/core/engine/engine.dart' show SyncBackendKind, SyncStatus;
 import 'package:promptly/core/file_picker.dart';
 import 'package:promptly/core/licences.dart';
 import 'package:promptly/core/platform.dart';
+import 'package:promptly/features/hosts/hosts_screen.dart' show HostsScreen;
 import 'package:promptly/features/sessions/sessions_screen.dart';
+import 'package:promptly/features/shell/empty_state.dart' show PageHeader;
 import 'package:promptly/features/terminal/terminal_view.dart';
 
 import 'widget_test.dart';
@@ -25,7 +28,7 @@ String forwardingHost(String id, String label, {String? group}) => hostJson(id, 
   '"port_forwards":[{"kind":"local","bind_host":"","bind_port":8080,"target_host":"db","target_port":5432,"auto":true}]',
 );
 
-/// Let a snack bar go: on the Hosts tab it sits over the add button.
+/// Let a snack bar go, so it is not in the way of the next tap.
 Future<void> waitOutSnackBar(WidgetTester tester) async {
   await tester.pump(const Duration(seconds: 5));
   await tester.pumpAndSettle();
@@ -100,6 +103,113 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('New shell'), findsOneWidget);
     // An overflow anywhere above would have failed the test.
+  });
+
+  group('hosts header', () {
+    Finder title() => find.descendant(of: find.byType(HostsScreen), matching: find.text('Hosts'));
+
+    void windowOf(WidgetTester tester, Size size, {double textScale = 1.0}) {
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      if (textScale != 1.0) {
+        tester.platformDispatcher.textScaleFactorTestValue = textScale;
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      }
+    }
+
+    /// Set up, with a problem that has a long message.
+    FakeEngine syncProblem() {
+      const base = FakeEngine.notConfigured;
+      return FakeEngine()
+        ..sync = SyncStatus(
+          configured: true,
+          kind: SyncBackendKind.localFolder,
+          location: '/shared/vault',
+          vaultId: 'vault-1',
+          deviceId: base.deviceId,
+          deviceName: 'test-box',
+          syncing: false,
+          lastSyncAt: null,
+          lastError: 'the vault folder /mnt/shared/team/promptly-vault could not be read: permission denied (os error 13)',
+          warnings: const [],
+          pendingOps: 0,
+          devices: const [],
+          vaultBytes: 0,
+          recoveryHint: null,
+          changes: 0,
+        );
+    }
+
+    /// The add button is on the title's row, as tall as the title, inside the window.
+    void expectButtonLevelWithTitle(WidgetTester tester) {
+      final heading = tester.getRect(title());
+      final add = tester.getRect(find.byKey(const Key('hosts-add')));
+      expect(add.height, closeTo(PageHeader.titleHeight(tester.element(title())), 1), reason: 'as tall as the title');
+      expect(add.center.dy, closeTo(heading.center.dy, 2), reason: 'level with the title');
+      expect(add.left, greaterThan(heading.right), reason: 'to the right of the title');
+      expect(add.right, lessThanOrEqualTo(tester.view.physicalSize.width / tester.view.devicePixelRatio));
+    }
+
+    testWidgets('on a wide window the add button is on the title row, with the sync status between them', (tester) async {
+      windowOf(tester, const Size(1100, 640));
+      await tester.pumpWidget(app(FakeEngine()..configured()));
+      await tester.pumpAndSettle();
+      expect(find.byType(FloatingActionButton), findsNothing, reason: 'the button no longer floats over the list');
+      expectButtonLevelWithTitle(tester);
+      final heading = tester.getRect(title());
+      final add = tester.getRect(find.byKey(const Key('hosts-add')));
+      final status = tester.getRect(find.textContaining('Synced just now'));
+      expect(status.center.dy, closeTo(heading.center.dy, 2), reason: 'the status shares the row');
+      expect(status.left, greaterThan(heading.right));
+      expect(status.right, lessThanOrEqualTo(add.left), reason: 'the status is left of the button, not under it');
+    });
+
+    testWidgets('a long sync problem is cut short on a wide window and the button stays on the title row', (
+      tester,
+    ) async {
+      windowOf(tester, const Size(700, 640));
+      await tester.pumpWidget(app(syncProblem()));
+      await tester.pumpAndSettle();
+      expectButtonLevelWithTitle(tester);
+      final status = tester.getRect(find.textContaining('Sync problem'));
+      expect(status.right, lessThanOrEqualTo(tester.getRect(find.byKey(const Key('hosts-add'))).left));
+      // An overflow anywhere above would have failed the test.
+    });
+
+    testWidgets('a wide window at double text size keeps the button on the title row', (tester) async {
+      windowOf(tester, const Size(1300, 800), textScale: 2.0);
+      await tester.pumpWidget(app(FakeEngine()..configured()));
+      await tester.pumpAndSettle();
+      expectButtonLevelWithTitle(tester);
+      expect(find.textContaining('Synced just now'), findsOneWidget);
+    });
+
+    testWidgets('on a narrow phone the button stays on the title row and the status drops below the title', (
+      tester,
+    ) async {
+      windowOf(tester, const Size(360, 780));
+      await tester.pumpWidget(app(FakeEngine()..configured()));
+      await tester.pumpAndSettle();
+      expectButtonLevelWithTitle(tester);
+      final heading = tester.getRect(title());
+      final status = tester.getRect(find.textContaining('Synced just now'));
+      expect(status.top, greaterThanOrEqualTo(heading.bottom), reason: 'under the title');
+      expect(status.right, lessThanOrEqualTo(360));
+      await tester.tap(find.byKey(const Key('hosts-add')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('add-host')), findsOneWidget, reason: 'the button still opens the add menu');
+    });
+
+    testWidgets('a long sync problem on a phone does not overflow at double text size', (tester) async {
+      windowOf(tester, const Size(360, 780), textScale: 2.0);
+      await tester.pumpWidget(app(syncProblem()));
+      await tester.pumpAndSettle();
+      // At this size the title and button no longer fit side by side, so the button wraps under the title.
+      expect(tester.getRect(find.byKey(const Key('hosts-add'))).right, lessThanOrEqualTo(360));
+      expect(find.textContaining('Sync problem'), findsOneWidget);
+      // An overflow anywhere above would have failed the test.
+    });
   });
 
   group('hosts list', () {
@@ -338,6 +448,8 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('move-to-none')));
       await tester.pumpAndSettle();
+      // The header is taller at this size, so the "Took 1 host…" snack bar now sits over the next row.
+      await waitOutSnackBar(tester);
       await tester.longPress(find.byKey(const Key('host-row-h3')));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('hosts-delete')));

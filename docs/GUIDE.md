@@ -131,7 +131,7 @@ You can see the tour again later from **Settings › About › Help › Show the
 
 ### Your first connection in four steps
 
-1. **Add a host.** Go to **Hosts** and tap the **+** button. Enter the server's address in **Hostname or IP** and your username in **User**. Under **Authentication**, choose **Password** and type your password, or leave it empty to be asked when you connect. Tap **Save**.
+1. **Add a host.** Go to **Hosts** and tap the **+ Add** button. Enter the server's address in **Hostname or IP** and your username in **User**. Under **Authentication**, choose **Password** and type your password, or leave it empty to be asked when you connect. Tap **Save**.
 2. **Connect.** Tap the host in the list. Promptly opens a session and shows its progress as it connects.
 3. **Check the server's identity.** The first time you connect to a server, Promptly shows the server's key fingerprint and asks whether to trust it. If you can, compare it with the fingerprint your server administrator gave you, then tap **Trust this key and connect**. ([Chapter 7](#7-connecting-to-a-server) explains why this matters.)
 4. **Work.** You're in. Everything you type goes to the server.
@@ -197,13 +197,13 @@ If you use groups, the full list is divided into one section per group, with ung
 
 **To work on several hosts at once,** press and hold one (or choose **Select** from its **⋮** menu), then tap the others. The bar at the top says how many are selected and has **Move to group** and **Delete**. Moving offers your groups, **No group**, and **New group…**. Tap **×**, or press Back, to stop selecting.
 
-The small indicator at the top right of the list shows your sync status. Tap it to open the sync settings. Until you set up sync, your hosts are saved only on this device, and a card below the list offers to set it up so they are backed up. Tap **Not now** to hide it. On this device they are encrypted with a key kept in your system's secure storage; on a Linux computer with no keyring only file permissions protect them (Settings, Security says so). Hosts you keep on this device only are never in the vault, so sync doesn't back them up.
+Your sync status shows at the top of the list, beside the **+ Add** button (just under the title on a narrow window). Tap it to open the sync settings. Until you set up sync, your hosts are saved only on this device, and a card below the list offers to set it up so they are backed up. Tap **Not now** to hide it. On this device they are encrypted with a key kept in your system's secure storage; on a Linux computer with no keyring only file permissions protect them (Settings, Security says so). Hosts you keep on this device only are never in the vault, so sync doesn't back them up.
 
 <img src="screenshots/m3-hosts-dots.png" alt="The Hosts tab, with a Favourites section and a green reachability dot beside each host" width="640">
 
 ### Adding a host
 
-Tap the **+** button on the **Hosts** tab and choose **Host**. The same button also offers **Group**, and importing from a CSV file or (on a computer) from `~/.ssh/config`. The form has six sections. Only the address and user are required; everything else is optional. If the host is in a group, the form shows what the group fills in for the fields you leave to it.
+Tap the **+ Add** button on the **Hosts** tab and choose **Host**. The same button also offers **Group**, and importing from a CSV file or (on a computer) from `~/.ssh/config`. The form has six sections. Only the address and user are required; everything else is optional. If the host is in a group, the form shows what the group fills in for the fields you leave to it.
 
 **Basics**
 
@@ -263,7 +263,7 @@ Deleting a host also removes its saved password. Keys are kept, because other ho
 
 Groups keep a long list tidy (**Production**, **Homelab**, **Clients**) and save typing, because a group can supply defaults to its hosts.
 
-**To create a group,** tap the **+** button on the **Hosts** tab and choose **Group**, or tap **New group** in a host's **Organise** section. You can also make one while moving selected hosts.
+**To create a group,** tap the **+ Add** button on the **Hosts** tab and choose **Group**, or tap **New group** in a host's **Organise** section. You can also make one while moving selected hosts.
 
 **To edit a group,** tap the **Edit group** button (the sliders icon) next to the group's name in the hosts list. There you can:
 
@@ -284,9 +284,9 @@ Turn on **Settings › Hosts › Show which hosts are up** to see a dot beside e
 
 You don't have to type in every server by hand.
 
-**From your SSH config (Linux, Windows and macOS).** If you already use the `ssh` command, your hosts are probably in `~/.ssh/config`. On the **Hosts** tab, tap the **+** button and choose **Import from ~/.ssh/config** (or use the button on an empty hosts list). Promptly lists the hosts it found; untick any you don't want and tap **Import**. Each host comes in with its user, port and jump host. A key named by `IdentityFile` is imported too; hosts without one are set to use your SSH agent. Hosts you've already imported are greyed out.
+**From your SSH config (Linux, Windows and macOS).** If you already use the `ssh` command, your hosts are probably in `~/.ssh/config`. On the **Hosts** tab, tap the **+ Add** button and choose **Import from ~/.ssh/config** (or use the button on an empty hosts list). Promptly lists the hosts it found; untick any you don't want and tap **Import**. Each host comes in with its user, port and jump host. A key named by `IdentityFile` is imported too; hosts without one are set to use your SSH agent. Hosts you've already imported are greyed out.
 
-**From a CSV file.** On the **Hosts** tab, tap the **+** button, choose **Import from a CSV file** and pick the file. This reads the CSV that Termius exports, or any CSV with a `Hostname` column. Hosts come in with their user, port, group and tags. A password in the file is saved with its host; a host without one asks for it when you connect.
+**From a CSV file.** On the **Hosts** tab, tap the **+ Add** button, choose **Import from a CSV file** and pick the file. This reads the CSV that Termius exports, or any CSV with a `Hostname` column. Hosts come in with their user, port, group and tags. A password in the file is saved with its host; a host without one asks for it when you connect.
 
 ## 6. Keys
 

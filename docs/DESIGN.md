@@ -328,7 +328,7 @@ The accent is a phosphor green nod to terminal heritage, desaturated enough not 
 
 ### 7.3 Screens on the phone
 
-**Hosts (home).** A search field at the top doubles as quick-connect. Groups appear as collapsible sections. Each row shows a colour chip with an icon or initial, the label, `user@hostname`, an optional reachability dot and the last-connected time. Swipe right connects; swipe left reveals edit and more. Long press enters multi-select for move-to-group and delete. A floating button adds a host, a group or an import. Bottom tabs: Hosts, Sessions, Snippets, Keys, Settings.
+**Hosts (home).** A search field at the top doubles as quick-connect. Groups appear as collapsible sections. Each row shows a colour chip with an icon or initial, the label, `user@hostname`, an optional reachability dot and the last-connected time. Swipe right connects; swipe left reveals edit and more. Long press enters multi-select for move-to-group and delete. An **Add** button on the title row, as tall as the title, adds a host, a group or an import. The sync status sits beside it, or under the title in a narrow window. Bottom tabs: Hosts, Sessions, Snippets, Keys, Settings.
 
 **Sessions.** Live sessions as cards with a small live render of each terminal and the host's colour bar. Tap to open, swipe to close. A badge on the tab shows the count.
 
