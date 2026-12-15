@@ -83,6 +83,7 @@ jobs:
           name: promptly-linux-x64
           path: app/build/linux/x64/release/bundle
           if-no-files-found: error
+          retention-days: 7
 
   app-windows:
     name: Flutter app (Windows)
@@ -115,6 +116,7 @@ jobs:
           name: promptly-windows-x64
           path: app/build/windows/x64/runner/Release
           if-no-files-found: error
+          retention-days: 7
       - name: Installer
         shell: pwsh
         run: ../tools/windows-installer.ps1 build/windows/x64/runner/Release "" ../dist
@@ -124,6 +126,7 @@ jobs:
           name: promptly-windows-x64-setup
           path: dist/*.exe
           if-no-files-found: error
+          retention-days: 7
 
   app-macos:
     name: Flutter app (macOS)
@@ -159,6 +162,7 @@ jobs:
           name: promptly-macos
           path: dist/*.dmg
           if-no-files-found: error
+          retention-days: 7
 
   app-android:
     name: Flutter app (Android)
@@ -219,3 +223,4 @@ jobs:
             app/build/app/outputs/flutter-apk/app-release.apk
             app/build/app/outputs/bundle/release/app-release.aab
           if-no-files-found: error
+          retention-days: 7
