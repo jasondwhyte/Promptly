@@ -382,6 +382,8 @@ If Promptly can't connect, the session says what went wrong in plain words, such
 
 Networks drop, laptops sleep and phones change from Wi-Fi to mobile data. When an SSH connection drops, Promptly keeps the session's screen and reconnects by itself, waiting a little longer between each try (1, 2, 4, 8, 16, then 30 seconds), for up to ten tries. A bar over the session shows what's happening, and the session's dot pulses amber. Tap **Stop** to stop trying.
 
+Promptly also stops by itself when trying again would not help: you refused a changed host key, you left your key locked, or the server rejected the login.
+
 If reconnecting stops or runs out of tries, the session stays on screen with its output, marked as ended. Tap **Reconnect** to try again, or **Close** to close it. You can also reconnect from **Session › Reconnect** on a computer.
 
 A reconnect starts a new shell on the server; programs you were running in the old one have ended. To keep programs running through a drop, turn on **Persistent session** for the host (see [chapter 13](#13-more-connection-options)).

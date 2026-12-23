@@ -151,12 +151,12 @@ class _AppMenuBarState extends ConsumerState<AppMenuBar> with _MenuShortcuts {
                     menuStyle: menuStyle,
                     menuChildren: [
                       MenuItemButton(
-                        onPressed: hasSession ? actions.copy : null,
+                        onPressed: actions.copy,
                         shortcut: AppShortcuts.copy,
                         child: const Text('Copy'),
                       ),
                       MenuItemButton(
-                        onPressed: hasSession ? actions.paste : null,
+                        onPressed: actions.paste,
                         shortcut: AppShortcuts.paste,
                         child: const Text('Paste'),
                       ),
@@ -387,8 +387,8 @@ class _SystemMenuBarState extends ConsumerState<SystemMenuBar> with _MenuShortcu
         PlatformMenu(
           label: 'Edit',
           menus: [
-            _item('Copy', hasSession ? actions.copy : null, AppShortcuts.copy),
-            _item('Paste', hasSession ? actions.paste : null, AppShortcuts.paste),
+            _item('Copy', actions.copy, AppShortcuts.copy),
+            _item('Paste', actions.paste, AppShortcuts.paste),
             ..._group([
               _item('Find in session…', hasSession ? actions.find : null, AppShortcuts.find),
               _item('Command palette…', () => showCommandPalette(context, ref), AppShortcuts.palette),

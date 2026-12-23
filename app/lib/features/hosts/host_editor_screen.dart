@@ -496,6 +496,9 @@ class _HostEditorScreenState extends ConsumerState<HostEditorScreen> {
                           child: TextFormField(
                             key: const Key('host-hostname'),
                             controller: _hostname,
+                            autocorrect: false,
+                            smartDashesType: SmartDashesType.disabled,
+                            smartQuotesType: SmartQuotesType.disabled,
                             style: monoStyle(context, size: 14),
                             decoration: const InputDecoration(labelText: 'Hostname or IP'),
                             validator: (v) => (v == null || v.trim().isEmpty) ? 'Needed' : null,
@@ -523,6 +526,9 @@ class _HostEditorScreenState extends ConsumerState<HostEditorScreen> {
                     TextFormField(
                       key: const Key('host-username'),
                       controller: _username,
+                      autocorrect: false,
+                      smartDashesType: SmartDashesType.disabled,
+                      smartQuotesType: SmartQuotesType.disabled,
                       style: monoStyle(context, size: 14),
                       decoration: InputDecoration(
                         labelText: 'User',
@@ -573,6 +579,9 @@ class _HostEditorScreenState extends ConsumerState<HostEditorScreen> {
                       TextFormField(
                         key: const Key('host-password'),
                         controller: _password,
+                        autocorrect: false,
+                        smartDashesType: SmartDashesType.disabled,
+                        smartQuotesType: SmartQuotesType.disabled,
                         obscureText: true,
                         style: monoStyle(context, size: 14),
                         decoration: InputDecoration(
@@ -861,6 +870,9 @@ class _HostEditorScreenState extends ConsumerState<HostEditorScreen> {
                     TextFormField(
                       key: const Key('host-startup'),
                       controller: _startup,
+                      autocorrect: false,
+                      smartDashesType: SmartDashesType.disabled,
+                      smartQuotesType: SmartQuotesType.disabled,
                       style: monoStyle(context, size: 14),
                       decoration: const InputDecoration(
                         labelText: 'Startup command',
@@ -872,6 +884,9 @@ class _HostEditorScreenState extends ConsumerState<HostEditorScreen> {
                     TextFormField(
                       key: const Key('host-env'),
                       controller: _env,
+                      autocorrect: false,
+                      smartDashesType: SmartDashesType.disabled,
+                      smartQuotesType: SmartQuotesType.disabled,
                       maxLines: 3,
                       style: monoStyle(context, size: 14),
                       decoration: const InputDecoration(
@@ -1064,6 +1079,9 @@ class _ForwardEditorState extends State<_ForwardEditor> {
                   child: TextFormField(
                     key: Key('forward-target-host-$i'),
                     controller: _targetHost,
+                    autocorrect: false,
+                    smartDashesType: SmartDashesType.disabled,
+                    smartQuotesType: SmartQuotesType.disabled,
                     style: monoStyle(context, size: 14),
                     decoration: InputDecoration(
                       labelText: f.kind == ForwardKind.local ? 'Host, as the server sees it' : 'Host, as this device sees it',
