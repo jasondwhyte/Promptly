@@ -7,7 +7,6 @@ import 'package:material_ui/material_ui.dart';
 import 'package:promptly/core/engine/engine.dart';
 import 'package:promptly/features/sessions/session_manager.dart';
 import 'package:promptly/features/sessions/session_body.dart';
-import 'package:promptly/features/sessions/session_manager.dart';
 import 'package:promptly/features/terminal/terminal_view.dart';
 import 'package:promptly/features/workspace/desktop_actions.dart';
 
