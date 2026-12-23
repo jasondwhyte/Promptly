@@ -125,12 +125,14 @@ class _GroupEditorState extends ConsumerState<_GroupEditor> {
       ),
     );
     if (ok != true || !mounted) return;
-    final hosts = ref.read(hostsProvider.notifier);
-    for (final h in ref.read(hostsProvider)) {
-      if (h.groupId == widget.group.id) hosts.update(h.id, (h) => h.copyWith(groupId: null));
+    try {
+      ref.read(hostsProvider.notifier).emptyGroup(widget.group.id);
+      ref.read(groupsProvider.notifier).delete(widget.group.id);
+    } catch (e) {
+      setState(() => _error = 'Could not delete the group: $e');
+      return;
     }
-    ref.read(groupsProvider.notifier).delete(widget.group.id);
-    if (mounted) Navigator.pop(context);
+    Navigator.pop(context);
   }
 
   @override

@@ -32,7 +32,7 @@ class HostsNotifier extends Notifier<List<Host>> {
 
   void delete(String id) {
     final engine = ref.read(engineProvider);
-    final host = byId(id);
+    final host = _latest(id);
     final secret = host?.auth.passwordSecretId;
     if (secret != null) {
       try {
@@ -54,8 +54,26 @@ class HostsNotifier extends Notifier<List<Host>> {
     if (host != null) save(change(host));
   }
 
+  /// Take every host out of a group that is about to go: those in it now,
+  /// not those the list last showed there.
+  void emptyGroup(String groupId) {
+    for (final h in decodeRecords(ref.read(engineProvider).recordsList('hosts'), Host.fromJson)) {
+      if (h.groupId == groupId) save(h.copyWith(groupId: null));
+    }
+  }
+
   /// The host as the store holds it now; see [readRecord].
   Host? current(String id) => readRecord(ref.read(engineProvider), 'hosts', id, Host.fromJson);
+
+  /// The same, or what the list shows when it can't be read: enough to know
+  /// what goes with a host being deleted.
+  Host? _latest(String id) {
+    try {
+      return current(id);
+    } catch (_) {
+      return byId(id);
+    }
+  }
 
   Host? byId(String id) {
     for (final h in state) {
@@ -162,7 +180,7 @@ class IdentitiesNotifier extends Notifier<List<Identity>> {
   /// Keep a key on this device only, or let it sync again. Kept here, it
   /// leaves the vault and your other devices; nothing is deleted here.
   void setLocalOnly(String id, bool localOnly) {
-    final identity = byId(id);
+    final identity = current(id);
     if (identity == null) return;
     ref.read(engineProvider).recordPut(
           'identities',
@@ -218,7 +236,7 @@ class IdentitiesNotifier extends Notifier<List<Identity>> {
   /// kept here, synced with one that syncs. The key's record names the
   /// secret first, so it says where the secret may go before it exists.
   void savePassphrase(String id, String passphrase) {
-    final identity = byId(id);
+    final identity = current(id);
     if (identity == null) return;
     final engine = ref.read(engineProvider);
     final existing = identity.passphraseSecretId;
@@ -254,7 +272,7 @@ class IdentitiesNotifier extends Notifier<List<Identity>> {
 
   /// Forget a key's saved passphrase, here and, if it synced, everywhere.
   void forgetPassphrase(String id) {
-    final identity = byId(id);
+    final identity = current(id);
     final secretId = identity?.passphraseSecretId;
     if (identity == null || secretId == null) return;
     final engine = ref.read(engineProvider);
@@ -267,7 +285,7 @@ class IdentitiesNotifier extends Notifier<List<Identity>> {
 
   void delete(String id) {
     final engine = ref.read(engineProvider);
-    final identity = byId(id);
+    final identity = _latest(id);
     for (final secretId in [identity?.privateKeySecretId, identity?.passphraseSecretId]) {
       if (secretId == null) continue;
       try {
@@ -276,6 +294,19 @@ class IdentitiesNotifier extends Notifier<List<Identity>> {
     }
     engine.recordDelete('identities', id);
     state = _load();
+  }
+
+  /// The key's record as the store holds it now; see [readRecord].
+  Identity? current(String id) => readRecord(ref.read(engineProvider), 'identities', id, Identity.fromJson);
+
+  /// The same, or what the list shows when it can't be read: enough to know
+  /// what goes with a key being deleted.
+  Identity? _latest(String id) {
+    try {
+      return current(id);
+    } catch (_) {
+      return byId(id);
+    }
   }
 
   Identity? byId(String? id) {

@@ -35,7 +35,8 @@ import 'package:promptly/features/workspace/workspace_screen.dart';
 import 'package:promptly/features/updates/updates.dart';
 import 'package:promptly/features/lock/app_lock.dart';
 import 'package:promptly/features/sync/sync_screen.dart' show SyncScreen;
-import 'package:promptly/features/hosts/repositories.dart' show hostsProvider;
+import 'package:promptly/features/hosts/repositories.dart' show hostsProvider, identitiesProvider;
+import 'package:promptly/features/hosts/session_labels.dart';
 import 'package:promptly/features/snippets/repositories.dart' show snippetsProvider;
 import 'package:promptly/core/router.dart' show routerProvider;
 
@@ -1588,6 +1589,55 @@ void main() {
       final container = ProviderScope.containerOf(tester.element(find.text('nas').first));
       container.read(hostsProvider.notifier).toggleFavourite('h1');
       expect(engine.records['hosts']!['h1'], allOf(contains('"favourite":true'), contains('"port":2222')));
+    });
+
+    testWidgets('deleting a group takes out the hosts in it now, and no others', (tester) async {
+      final engine = FakeEngine()..configured();
+      String group(String id) => '{"id":"$id","label":"Group $id","parent_id":null,"color":null,"defaults":{}}';
+      engine.records['groups'] = {'g1': group('g1'), 'g2': group('g2')};
+      engine.records['hosts'] = {
+        'h1': hostJson('h1', 'nas', group: 'g1'),
+        'h2': hostJson('h2', 'web', group: 'g1'),
+        'h3': hostJson('h3', 'db', group: 'g2'),
+      };
+      await tester.pumpWidget(app(engine));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Edit group').first);
+      await tester.pumpAndSettle();
+      expect(find.text('Group g1'), findsWidgets);
+      await elsewhere(tester, engine, 'hosts', 'h2', '"group_id":"g1"', '"group_id":"g2"', ended: false);
+      await elsewhere(tester, engine, 'hosts', 'h3', '"group_id":"g2"', '"group_id":"g1"', ended: false);
+      await tester.ensureVisible(find.byKey(const Key('group-delete')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('group-delete')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, 'Delete'));
+      await tester.pumpAndSettle();
+      expect(engine.records['groups']!.keys, ['g2']);
+      expect(engine.records['hosts']!['h1'], contains('"group_id":null'));
+      expect(engine.records['hosts']!['h2'], contains('"group_id":"g2"'), reason: 'moved elsewhere meanwhile');
+      expect(engine.records['hosts']!['h3'], contains('"group_id":null'), reason: 'came in meanwhile');
+    });
+
+    test('a key and the session labels keep what changed elsewhere too', () {
+      final engine = FakeEngine();
+      String key(String label) =>
+          '{"id":"k1","label":"$label","key_type":"ed25519","public_key":"ssh-ed25519 A","private_key_secret_id":"p1","sync":"vault"}';
+      String labels(List<String> ids) => jsonEncode([for (final id in ids) SessionLabel(id: id, name: id, color: 'red').toJson()]);
+      engine.records['identities'] = {'k1': key('Laptop')};
+      engine.settings[sessionLabelsKey] = labels(['a', 'b']);
+      final container = ProviderContainer(overrides: [engineProvider.overrideWithValue(engine)]);
+      addTearDown(container.dispose);
+      expect(container.read(identitiesProvider).single.label, 'Laptop');
+      expect(container.read(sessionLabelsProvider), hasLength(2));
+
+      engine.records['identities']!['k1'] = key('Work laptop');
+      container.read(identitiesProvider.notifier).setLocalOnly('k1', true);
+      expect(engine.records['identities']!['k1'], allOf(contains('Work laptop'), contains('local_only')));
+
+      engine.settings[sessionLabelsKey] = labels(['a', 'b', 'c']);
+      container.read(sessionLabelsProvider.notifier).delete('a');
+      expect(container.read(sessionLabelsProvider).map((l) => l.id), ['b', 'c']);
     });
 
     testWidgets('nothing is saved over a record that cannot be read', (tester) async {
