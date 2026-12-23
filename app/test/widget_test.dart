@@ -26,7 +26,7 @@ import 'package:promptly/features/terminal/terminal_fonts.dart';
 import 'package:promptly/features/terminal/keyboard_bar.dart';
 import 'package:promptly/features/terminal/terminal_view.dart';
 import 'package:promptly/features/sessions/session_body.dart';
-import 'package:promptly/features/sessions/session_manager.dart' show SessionManager;
+import 'package:promptly/features/sessions/session_manager.dart' show SessionManager, sessionManagerProvider;
 import 'package:promptly/features/sessions/sessions_in_background.dart';
 import 'package:promptly/features/sessions/session_thumbnail.dart';
 import 'package:promptly/features/sessions/status_dot.dart';
@@ -3677,6 +3677,42 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('editor-text')), findsNothing);
     expect(engine.remoteText['/home/ops/notes.txt'], 'hello\nthere\n', reason: 'the discarded text was not written');
+  });
+
+  testWidgets('sessions opened in a narrow window each get a tab when it widens', (tester) async {
+    desktopWindow(tester);
+    tester.view.physicalSize = const Size(800, 900);
+    final engine = FakeEngine()
+      ..connectedSessionId = 7
+      ..records['hosts'] = {for (final n in ['1', '2', '3']) 'h$n': hostJson('h$n', 'web-$n')};
+    await tester.pumpWidget(app(engine));
+    await tester.pumpAndSettle();
+    for (final n in ['1', '2', '3']) {
+      await tester.tap(find.text('Hosts').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(Key('host-row-h$n')));
+      await tester.pumpAndSettle();
+    }
+    final container = ProviderScope.containerOf(tester.element(find.byType(SessionBody)));
+    final ids = [for (final e in container.read(sessionManagerProvider)) e.id];
+    expect(ids, hasLength(3));
+    final viewed = tester.widget<SessionBody>(find.byType(SessionBody)).entry.id;
+
+    tester.view.physicalSize = const Size(1400, 900);
+    await tester.pumpAndSettle();
+    List<int?> shown() => [
+      for (final tab in container.read(workspaceProvider).tabs)
+        for (final leaf in tab.leaves) leaf.sessionId,
+    ];
+    expect(shown(), unorderedEquals(ids));
+    expect(container.read(focusedSessionProvider)?.id, viewed, reason: 'the one being looked at stays in front');
+
+    // Back and forth adds nothing twice.
+    tester.view.physicalSize = const Size(800, 900);
+    await tester.pumpAndSettle();
+    tester.view.physicalSize = const Size(1400, 900);
+    await tester.pumpAndSettle();
+    expect(shown(), unorderedEquals(ids));
   });
 
   testWidgets('on a phone the session has a keyboard bar whose keys type into the shell', (tester) async {
