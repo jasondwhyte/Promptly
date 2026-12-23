@@ -63,7 +63,7 @@ What sets it apart is where your setup lives. Your hosts, keys, saved passwords 
 | Linux | Available. Tarball and `.deb` package. |
 | Windows | Available. Zip file. |
 | macOS | Available. Disk image (`.dmg`) for Apple silicon and Intel Macs. |
-| Android | Available. APK file; Google Play is in testing. |
+| Android | On its way back. The current release has no APK file; Google Play is in testing. |
 | iPhone and iPad | Planned. |
 
 Promptly is free and open source under the MIT licence.
@@ -98,6 +98,8 @@ If the zip copy reports that a `.dll` file is missing, install Microsoft's [Visu
 You only need to do this once. The **Open Anyway** button is shown for about an hour after the blocked launch, so if you don't see it, try opening Promptly again first.
 
 ### Android
+
+The current release has no `.apk` file. For a release that has one:
 
 1. Download the `.apk` file on your phone.
 2. Open it. Android asks whether to allow installs from the app you opened it with (your browser or file manager). Allow it, then tap **Install**.
