@@ -10,8 +10,15 @@ import 'repositories.dart';
 /// Pick a CSV file (the one Termius exports, or any with a Hostname
 /// column), show the hosts in it, and import the chosen ones.
 Future<void> showCsvImport(BuildContext context, WidgetRef ref) async {
-  final picked = await ref.read(filePickerProvider)(label: 'CSV files', extensions: const ['csv', 'txt']);
+  final PickedTextFile? picked;
+  try {
+    picked = await ref.read(filePickerProvider)(label: 'CSV files', extensions: const ['csv', 'txt']);
+  } catch (e) {
+    if (context.mounted) notYet(context, 'Could not read the file: $e');
+    return;
+  }
   if (picked == null || !context.mounted) return;
+  final name = picked.name;
   final List<CsvHost> hosts;
   try {
     hosts = ref.read(engineProvider).csvHostsPreview(picked.text);
@@ -25,7 +32,7 @@ Future<void> showCsvImport(BuildContext context, WidgetRef ref) async {
   }
   final chosen = await showDialog<List<int>>(
     context: context,
-    builder: (ctx) => _CsvDialog(filename: picked.name, hosts: hosts),
+    builder: (ctx) => _CsvDialog(filename: name, hosts: hosts),
   );
   if (chosen == null || chosen.isEmpty || !context.mounted) return;
   try {

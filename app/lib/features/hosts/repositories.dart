@@ -141,10 +141,10 @@ class IdentitiesNotifier extends Notifier<List<Identity>> {
   /// Generate a key pair in the engine and keep the private half in the
   /// secret store. Returns the new identity.
   /// With [localOnly] the key never leaves this device.
-  Identity generate({required String label, required SshKeyKind kind, bool localOnly = false}) {
+  Future<Identity> generate({required String label, required SshKeyKind kind, bool localOnly = false}) async {
     final engine = ref.read(engineProvider);
     final id = newRecordId();
-    final generated = engine.keyGenerate(kind, label);
+    final generated = await engine.keyGenerate(kind, label);
     // Secret ids are record ids too: the engine's model types them as UUIDs.
     final secretId = newRecordId();
     final identity = Identity(

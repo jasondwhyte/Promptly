@@ -629,6 +629,8 @@ class FakeEngine implements Engine {
   }
   @override
   String? secretGet(String id) => secrets[id];
+  /// Holds a key being generated until it completes.
+  Completer<void>? generating;
   Object? failSecretDelete;
   @override
   void secretDelete(String id) {
@@ -638,8 +640,9 @@ class FakeEngine implements Engine {
     writes.add('delete secret');
   }
   @override
-  GeneratedKey keyGenerate(SshKeyKind kind, String comment) {
+  Future<GeneratedKey> keyGenerate(SshKeyKind kind, String comment) async {
     generated++;
+    await generating?.future;
     return GeneratedKey(
       kind: 'ed25519',
       privateOpenssh: '-----BEGIN OPENSSH PRIVATE KEY-----\nfake$generated\n-----END OPENSSH PRIVATE KEY-----',
@@ -1087,6 +1090,20 @@ class FakeUpdateService implements UpdateService {
   Future<void> discard(File file) => throw UnimplementedError();
 }
 
+/// Answers for Android's side of the app, which tests don't have, so that a
+/// call to it fails at once instead of waiting forever.
+void withoutAndroid(WidgetTester tester) {
+  const channel = MethodChannel('dev.promptly/clipboard');
+  final messenger = tester.binding.defaultBinaryMessenger;
+  messenger.setMockMethodCallHandler(channel, (_) => throw MissingPluginException());
+  addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+}
+
+class _RekeyFails extends FakeEngine {
+  @override
+  Future<SyncSetupResult> syncRotateKey(String passphrase) async => throw 'the server went away';
+}
+
 Widget app([FakeEngine? engine]) => appWith(engine);
 
 /// Fonts kept in memory: the ones "added" and "installed", and which
@@ -1131,6 +1148,7 @@ Widget appWith(
   Fs? localFs,
   bool onboarded = true,
   PickedTextFile? pickedFile,
+  String? pickFails,
   UpdateService? updates,
   Authenticator? authenticator,
   SaveTextFile? fileSaver,
@@ -1149,7 +1167,8 @@ Widget appWith(
       // Fonts from memory: no data folder, and the system's fonts unread.
       fontLibraryProvider.overrideWithValue(fonts ?? FakeFontLibrary()),
       filePickerProvider.overrideWithValue(
-        ({required String label, required List<String> extensions}) async => pickedFile,
+        ({required String label, required List<String> extensions}) async =>
+            pickFails == null ? pickedFile : throw pickFails,
       ),
       // No save dialog unless a test brings one: nothing is written to disk.
       fileSaverProvider.overrideWithValue(fileSaver),
@@ -1788,6 +1807,112 @@ void main() {
     expect(find.textContaining('postgres@10.0.0.20'), findsOneWidget);
   });
 
+  testWidgets('the host editor asks before it drops what was changed, however it is left', (tester) async {
+    final engine = FakeEngine();
+    engine.records['hosts'] = {'a1': hostJson('a1', 'app-1')};
+    await tester.pumpWidget(app(engine));
+    await tester.pumpAndSettle();
+    final router = ProviderScope.containerOf(tester.element(find.byType(MaterialApp))).read(routerProvider);
+    Future<void> open() async {
+      router.go('/hosts/a1');
+      await tester.pumpAndSettle();
+      expect(find.text('Edit host'), findsOneWidget);
+    }
+
+    Future<void> answer(String button) async {
+      expect(find.text('Leave without saving?'), findsOneWidget);
+      await tester.tap(find.text(button));
+      await tester.pumpAndSettle();
+    }
+
+    final label = find.byKey(const Key('host-label'));
+    final back = find.byTooltip('Back');
+    final tabs = find.byType(NavigationBar).evaluate().isEmpty ? NavigationRail : NavigationBar;
+    Finder tab(String name) => find.descendant(of: find.byType(tabs), matching: find.text(name));
+
+    // Nothing changed: no question.
+    await open();
+    await tester.tap(back);
+    await tester.pumpAndSettle();
+    expect(find.text('Edit host'), findsNothing);
+
+    // The back button.
+    await open();
+    await tester.enterText(label, 'app-2');
+    await tester.tap(back);
+    await tester.pumpAndSettle();
+    await answer('Keep editing');
+    expect(find.text('app-2'), findsWidgets);
+
+    // The system's back.
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    await answer('Keep editing');
+    expect(find.text('app-2'), findsWidgets);
+
+    // Another tab and back: the form waits there, so there is no question.
+    await tester.tap(tab('Keys'));
+    await tester.pumpAndSettle();
+    expect(find.text('Leave without saving?'), findsNothing);
+    await tester.tap(tab('Hosts'));
+    await tester.pumpAndSettle();
+    expect(find.text('app-2'), findsWidgets);
+
+    // The Hosts tab while on it goes to the list.
+    await tester.tap(tab('Hosts'));
+    await tester.pumpAndSettle();
+    await answer('Keep editing');
+    expect(find.text('app-2'), findsWidgets);
+    await tester.tap(tab('Hosts'));
+    await tester.pumpAndSettle();
+    await answer('Discard');
+    expect(find.text('Edit host'), findsNothing);
+    expect(engine.records['hosts']!['a1'], contains('"label":"app-1"'));
+
+    // Saving is not leaving without saving.
+    await open();
+    await tester.enterText(label, 'app-3');
+    await tester.tap(find.byKey(const Key('host-save')));
+    await tester.pumpAndSettle();
+    expect(find.text('Leave without saving?'), findsNothing);
+    expect(find.text('Edit host'), findsNothing);
+    expect(engine.records['hosts']!['a1'], contains('"label":"app-3"'));
+  });
+
+  testWidgets('a port forward that is not filled in is said on saving, not dropped', (tester) async {
+    final engine = FakeEngine();
+    engine.records['hosts'] = {'a1': hostJson('a1', 'app-1')};
+    await tester.pumpWidget(app(engine));
+    await tester.pumpAndSettle();
+    ProviderScope.containerOf(tester.element(find.byType(MaterialApp))).read(routerProvider).go('/hosts/a1');
+    await tester.pumpAndSettle();
+    await scrollTap(tester, find.byKey(const Key('forward-add')));
+    await tester.pumpAndSettle();
+    await scrollTo(tester, find.byKey(const Key('forward-auto-0')));
+    Future<void> save(String? needs) async {
+      await tester.tap(find.byKey(const Key('host-save')));
+      await tester.pumpAndSettle();
+      if (needs == null) {
+        expect(find.text('Edit host'), findsNothing);
+      } else {
+        expect(find.text('The port forward needs $needs. Fill it in or remove it.'), findsOneWidget);
+        expect(engine.records['hosts']!['a1'], contains('"port_forwards":[]'));
+      }
+    }
+
+    await save('a port here from 1 to 65535');
+    await tester.enterText(find.byKey(const Key('forward-port-0')), '80800');
+    await save('a port here from 1 to 65535');
+    await tester.enterText(find.byKey(const Key('forward-port-0')), '8080');
+    await tester.enterText(find.byKey(const Key('forward-target-host-0')), ' ');
+    await save('a host to go to');
+    await tester.enterText(find.byKey(const Key('forward-target-host-0')), 'db');
+    await save('a port from 1 to 65535 on db');
+    await tester.enterText(find.byKey(const Key('forward-target-port-0')), '5432');
+    await save(null);
+    expect(engine.records['hosts']!['a1'], contains('"bind_port":8080,"target_host":"db","target_port":5432'));
+  });
+
   testWidgets('generating a key stores the private half as a secret', (tester) async {
     final engine = FakeEngine();
     await tester.pumpWidget(app(engine));
@@ -1805,6 +1930,44 @@ void main() {
     expect(engine.secrets.values.first, contains('OPENSSH PRIVATE KEY'));
     expect(engine.secrets.keys.first, matches(RegExp(r'^[0-9a-f-]{36}$')), reason: 'secret ids are UUIDs');
     expect(find.text('laptop'), findsOneWidget);
+  });
+
+  testWidgets('generating an RSA key takes its time without holding the app up', (tester) async {
+    final engine = FakeEngine();
+    await tester.pumpWidget(app(engine));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Keys').first);
+    await tester.pumpAndSettle();
+    Future<void> start(String label) async {
+      engine.generating = Completer();
+      await tester.tap(find.byKey(const Key('keys-generate')));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byKey(const Key('key-label')), label);
+      await tester.tap(find.text('RSA 4096'));
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('key-generate-ok')));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.byKey(const Key('key-generating')), findsOneWidget);
+    }
+
+    await start('old-server');
+    // Going back doesn't lose track of it.
+    await tester.binding.handlePopRoute();
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.byKey(const Key('key-generating')), findsOneWidget);
+    engine.generating!.complete();
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('key-generating')), findsNothing);
+    expect(find.text('Generated old-server.'), findsOneWidget);
+    expect(find.text('old-server'), findsOneWidget);
+
+    await start('another');
+    engine.generating!.completeError('no luck');
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('key-generating')), findsNothing);
+    expect(find.text('another'), findsNothing);
+    expect(engine.records['identities'], hasLength(1));
   });
 
   testWidgets('the sessions list shows a live thumbnail and a summary', (tester) async {
@@ -2590,6 +2753,29 @@ void main() {
     await openSync(tester);
     expect(find.text('Write this down'), findsOneWidget);
     expect(find.text('REKE-YED0-0000-0000-0000-0000-0000-0002'), findsOneWidget);
+  });
+
+  testWidgets('a re-key that fails after leaving the sync screen says so where the person is', (tester) async {
+    final engine = _RekeyFails()
+      ..configured()
+      ..removeDone = Completer<void>();
+    await tester.pumpWidget(app(engine));
+    await tester.pumpAndSettle();
+    await openSync(tester);
+    await tapVisible(tester, find.byTooltip('Remove device'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('sync-remove-rekey')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('sync-rekey-passphrase')), 'a brand new passphrase');
+    await tester.enterText(find.byKey(const Key('sync-rekey-confirm')), 'a brand new passphrase');
+    await tester.tap(find.byKey(const Key('sync-rekey-confirm-button')));
+    await tester.pumpAndSettle();
+    Navigator.of(tester.element(find.byType(SyncScreen))).pop();
+    await tester.pumpAndSettle();
+    engine.removeDone!.complete();
+    await tester.pumpAndSettle();
+    expect(find.byType(SyncScreen), findsNothing);
+    expect(find.textContaining('Could not re-key: the server went away'), findsOneWidget);
   });
 
   testWidgets('the vault can be re-keyed on its own from the sync screen', (tester) async {
@@ -3950,6 +4136,16 @@ void main() {
     await tester.tap(find.byKey(const Key('onboarding-next')));
     await tester.pump();
     expect(find.text('Your data, yours.'), findsOneWidget, reason: 'the page jumps instead of sliding');
+  });
+
+  testWidgets('a file that cannot be read says so', (tester) async {
+    await tester.pumpWidget(appWith(FakeEngine(), pickFails: 'no permission'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('hosts-add')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('add-import-csv')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Could not read the file: no permission'), findsOneWidget);
   });
 
   testWidgets('a CSV file imports the hosts picked in the preview', (tester) async {

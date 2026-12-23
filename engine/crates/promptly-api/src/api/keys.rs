@@ -32,7 +32,6 @@ pub struct KeyInfo {
 
 /// Generate a key pair. The private half comes back as text for the app to
 /// put in the secret store; the engine keeps nothing.
-#[frb(sync)]
 pub fn key_generate(kind: SshKeyKind, comment: String) -> Result<GeneratedKey, String> {
     let kind = match kind {
         SshKeyKind::Ed25519 => KeyKind::Ed25519,

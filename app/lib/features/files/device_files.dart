@@ -41,13 +41,15 @@ abstract class DeviceFiles {
 
 /// A server's name for a file, made safe to use for a file on this device:
 /// only its last part (a server may put `\` in a name, which Windows reads
-/// as a folder), without characters Windows refuses, and never empty, `..`
-/// or one of Windows' reserved device names. So a download always lands in
-/// the folder it is meant for.
+/// as a folder), without characters Windows refuses or ones that turn the
+/// direction of the text (which can make `.exe` read as if it came earlier),
+/// and never empty, `..` or one of Windows' reserved device names. So a
+/// download always lands in the folder it is meant for, under the name it
+/// shows.
 String localFileName(String name) {
   final last = name.split(RegExp(r'[/\\]')).last;
   final clean = last
-      .replaceAll(RegExp(r'[<>:"|?*\x00-\x1f]'), '_')
+      .replaceAll(RegExp(r'[<>:"|?*\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]'), '_')
       .trim()
       // Windows drops trailing dots and spaces, so `..` would become nothing.
       .replaceAll(RegExp(r'[. ]+$'), '');

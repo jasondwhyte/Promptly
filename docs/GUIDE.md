@@ -247,7 +247,7 @@ Some servers only ask for the password through their own login prompt (PAM). A h
 
 **Notes.** Anything worth remembering about the server.
 
-Tap **Save** when you're done.
+Tap **Save** when you're done. If you go back with changes that aren't saved, Promptly asks before discarding them. Going to another tab keeps the form as it is, and it's there when you come back.
 
 ### Session labels
 
@@ -517,7 +517,7 @@ Split the focused pane to see two sessions side by side or one above the other.
 - **Split down:** Ctrl+Shift+E.
 - **Move between panes:** Ctrl+Alt+Arrow keys (Cmd+Option+Arrow keys on a Mac), or click a pane. Alt+Arrow keys on their own go to the program in the terminal, where shells use them to move by a word.
 - **Resize:** drag the divider between panes.
-- **Close a pane:** Ctrl+Shift+W. The tab closes with its last pane.
+- **Close a pane:** Ctrl+Shift+W. The tab closes with its last pane. From another screen, such as Settings, this shows the panes first, so you see what you are about to close.
 
 A new pane starts empty, offering a searchable list of your hosts and a **Local shell** button. Pick a host, or drag one in from the hosts panel.
 
@@ -671,7 +671,7 @@ A port forward is a tunnel through your SSH connection. Promptly supports three 
 2. Tap **Add forward** and choose **Local**, **Remote** or **SOCKS**.
 3. Fill in the port to open (**Port here** or **Server port**), and for Local and Remote forwards, where it should lead (a host and port).
 4. Turn on **Start when the host connects** to start the forward with every session.
-5. Tap **Save**.
+5. Tap **Save**. If a forward still needs something, Promptly says what.
 
 ### Turning forwards on and off
 
@@ -895,7 +895,7 @@ These shortcuts work on Linux, Windows and macOS. Every other key combination go
 | Ctrl+Shift+E | Split the pane down |
 | Ctrl+Alt+Arrow keys (Cmd+Option on a Mac) | Move to the pane in that direction |
 | Ctrl+Shift+B | Show or hide the hosts panel |
-| Ctrl+Shift+Q | Quit Promptly |
+| Ctrl+Shift+Q | Quit Promptly (it asks first while sessions are open) |
 
 ### Terminal
 
