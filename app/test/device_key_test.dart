@@ -28,9 +28,12 @@ class FakeSlot implements KeySlot {
 
   @override
   Future<void> replace(String v) async {
-    readFails = false;
+    if (!writeFails) readFails = false;
     await write(v);
   }
+
+  @override
+  Future<void> clear() async => value = null;
 }
 
 void main() {
@@ -56,12 +59,33 @@ void main() {
 
   test('starting over makes a new key over one that is damaged or cannot be read', () async {
     for (final slot in [FakeSlot(value: 'not base64!'), FakeSlot(value: 'x', readFails: true), FakeSlot()]) {
-      final made = await replaceDeviceKey(slot: slot, linux: false);
+      final trial = FakeSlot();
+      var moved = false;
+      final made = await startOverWithNewKey(() async {
+        expect(slot.writes, 0, reason: 'the old key is there until its data is out of the way');
+        moved = true;
+      }, slot: slot, trial: trial);
       final read = await loadDeviceKey(slot: slot, linux: false);
       expect((read as DeviceKeyReady).bytes, (made as DeviceKeyReady).bytes);
+      expect(moved, isTrue);
+      expect(trial.value, isNull);
     }
-    expect(await replaceDeviceKey(slot: FakeSlot(writeFails: true), linux: false), isA<DeviceKeyRefused>());
-    expect(await replaceDeviceKey(slot: FakeSlot(writeFails: true), linux: true), isA<DeviceKeyNoStorage>());
+  });
+
+  test('starting over changes nothing when the storage keeps no new key', () async {
+    for (final trial in [FakeSlot(writeFails: true), FakeSlot(dropsWrites: true)]) {
+      final slot = FakeSlot(value: 'old', readFails: true);
+      // Refused, not taken for a computer without a keyring.
+      expect(
+        await startOverWithNewKey(() async => fail('nothing is moved'), slot: slot, trial: trial),
+        isA<DeviceKeyRefused>(),
+      );
+      expect((slot.value, slot.writes), ('old', 0));
+    }
+    // Another Promptly has the data open: the old key stays too.
+    final slot = FakeSlot(value: 'old', readFails: true);
+    await expectLater(startOverWithNewKey(() async => throw 'busy', slot: slot, trial: FakeSlot()), throwsA('busy'));
+    expect((slot.value, slot.writes), ('old', 0));
   });
 
   test('a damaged stored key is refused and never replaced', () async {

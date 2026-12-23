@@ -29,21 +29,28 @@ void main() {
   testWidgets('starting over lets the plugin clear an Android storage whose own key is gone', (tester) async {
     const channel = MethodChannel('plugins.it_nomads.com/flutter_secure_storage');
     final calls = <String>[];
-    String? kept;
+    final kept = <String, String>{};
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (call) async {
       final args = call.arguments as Map;
-      calls.add('${call.method} ${(args['options'] as Map)['resetOnError']}');
-      if (call.method == 'write') kept = args['value'] as String;
-      return call.method == 'read' ? kept : null;
+      final key = args['key'] as String;
+      calls.add('${call.method} ${key.split('-').last} ${(args['options'] as Map)['resetOnError']}');
+      if (call.method == 'write') kept[key] = args['value'] as String;
+      if (call.method == 'delete') kept.remove(key);
+      return call.method == 'read' ? kept[key] : null;
     });
     addTearDown(() => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, null));
     debugDefaultTargetPlatformOverride = TargetPlatform.android;
     try {
-      expect(await replaceDeviceKey(linux: false), isA<DeviceKeyReady>());
+      expect(await startOverWithNewKey(() async => calls.add('move')), isA<DeviceKeyReady>());
     } finally {
       debugDefaultTargetPlatformOverride = null;
     }
-    expect(calls, ['delete true', 'write true', 'read false']);
+    expect(calls, [
+      ...['delete trial true', 'write trial true', 'read trial false', 'delete trial false'],
+      'move',
+      ...['delete key true', 'write key true', 'read key false'],
+    ]);
+    expect(kept.keys, ['promptly-device-key']);
   });
 
   group('when the key was refused at the start', () {

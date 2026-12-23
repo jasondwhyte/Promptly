@@ -12,14 +12,19 @@ abstract class KeySlot {
 
   /// Write [value] over whatever is there, also what can't be read.
   Future<void> replace(String value);
+
+  Future<void> clear();
 }
 
 /// The platform's secure storage: Keychain, Keystore, Credential Manager or
 /// the Secret Service.
 class SecureStorageSlot implements KeySlot {
-  const SecureStorageSlot();
+  const SecureStorageSlot() : _name = 'promptly-device-key';
 
-  static const _name = 'promptly-device-key';
+  /// Beside the real one, to find out whether the storage keeps a key.
+  const SecureStorageSlot.trial() : _name = 'promptly-device-key-trial';
+
+  final String _name;
 
   // The legacy login keychain on macOS: the data protection keychain needs a
   // provisioning profile, which an unsigned build does not have.
@@ -50,6 +55,9 @@ class SecureStorageSlot implements KeySlot {
     }
     await _storage.write(key: _name, value: value, aOptions: android);
   }
+
+  @override
+  Future<void> clear() => _storage.delete(key: _name);
 }
 
 /// What became of the device key at startup.
@@ -109,10 +117,27 @@ Future<DeviceKey> loadDeviceKey({KeySlot slot = const SecureStorageSlot(), bool?
   return _makeKey(slot, slot.write, noStorage);
 }
 
-/// A new key over whatever [slot] holds, for starting over once the old one
-/// is lost for good. Only after what that one encrypted is out of the way.
-Future<DeviceKey> replaceDeviceKey({KeySlot slot = const SecureStorageSlot(), bool? linux}) =>
-    _makeKey(slot, slot.replace, (linux ?? Platform.isLinux) ? const DeviceKeyNoStorage() : const DeviceKeyRefused());
+/// Start over with a new key in [slot], once the old one is lost for good.
+/// [putAside] moves what the old one encrypted out of the way.
+///
+/// The storage first has to keep a key in [trial]. If it doesn't, nothing is
+/// moved or written over and this is refused, on Linux too: someone who had
+/// their data encrypted must not go on without it unasked.
+Future<DeviceKey> startOverWithNewKey(
+  Future<void> Function() putAside, {
+  KeySlot slot = const SecureStorageSlot(),
+  KeySlot trial = const SecureStorageSlot.trial(),
+}) async {
+  const refused = DeviceKeyRefused();
+  if (await _makeKey(trial, trial.replace, refused) is! DeviceKeyReady) return refused;
+  try {
+    await trial.clear();
+  } catch (_) {
+    // It opens nothing, so it may stay.
+  }
+  await putAside();
+  return _makeKey(slot, slot.replace, refused);
+}
 
 Future<DeviceKey> _makeKey(KeySlot slot, Future<void> Function(String) write, DeviceKey noStorage) async {
   final rnd = Random.secure();

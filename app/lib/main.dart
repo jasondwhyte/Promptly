@@ -33,10 +33,7 @@ Future<void> main() async {
     runApp(
       KeyRefusedApp(
         tryAgain: () => loadDeviceKey(dataDir: dataDir),
-        startOver: () async {
-          await rust_store.startOver();
-          return replaceDeviceKey();
-        },
+        startOver: () => startOverWithNewKey(rust_store.startOver),
         onDone: _start,
       ),
     );

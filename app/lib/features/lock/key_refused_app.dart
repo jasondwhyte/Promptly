@@ -77,7 +77,7 @@ class _KeyRefusedAppState extends State<KeyRefusedApp> {
       final key = await widget.startOver();
       if (!mounted) return;
       if (key is! DeviceKeyRefused) return widget.onDone(key);
-      problem = "Your system's secure storage doesn't take a new key either.";
+      problem = "your system's secure storage doesn't take a new key either.";
     } catch (e) {
       if (!mounted) return;
       problem = '$e';
