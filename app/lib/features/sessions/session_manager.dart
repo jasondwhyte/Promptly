@@ -590,7 +590,11 @@ class SessionManager extends Notifier<List<SessionEntry>> {
     _givenUp.add(entry.id);
     // Coming back to the app is a good time for another try after a
     // failing network, but not after a no.
-    if (_away && mayPass) _droppedAway.add(entry.id);
+    if (!mayPass) {
+      _droppedAway.remove(entry.id);
+    } else if (_away) {
+      _droppedAway.add(entry.id);
+    }
     entry.clearReconnect();
     entry.setError(mayPass ? 'Could not reconnect after $attempt tries: $error' : 'Stopped reconnecting: $error');
   }

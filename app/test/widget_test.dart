@@ -1870,6 +1870,29 @@ void main() {
       expect(find.text('The connection ended.'), findsNothing, reason: 'live again');
     });
 
+    testWidgets('one the server said no to while away is left alone on coming back', (tester) async {
+      touchPlatformOverride = true;
+      addTearDown(() => touchPlatformOverride = null);
+      final engine = await connected(tester);
+      engine.failWith = const SshEvent(
+        kind: SshEventKind.failed,
+        secretForKey: false,
+        mayPass: false,
+        error: 'authentication failed',
+      );
+      away(tester);
+      engine.laterFrames.add(dropped);
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(engine.requests, hasLength(2), reason: 'the login is sent once more');
+
+      back(tester);
+      await tester.pump(const Duration(seconds: 2));
+      expect(engine.requests, hasLength(2), reason: 'and not again on coming back');
+      expect(find.textContaining('Stopped reconnecting: '), findsOneWidget);
+    });
+
     testWidgets('Stop is respected, and a computer coming to the front waits as before', (tester) async {
       touchPlatformOverride = true;
       addTearDown(() => touchPlatformOverride = null);
