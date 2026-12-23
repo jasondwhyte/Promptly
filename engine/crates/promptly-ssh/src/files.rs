@@ -453,7 +453,11 @@ impl RemoteFs {
                     }
                 }
             }
-            // SFTP's rename will not replace a file, so the old one steps
+            // OpenSSH has a rename that puts it in place at once.
+            if let Ok(true) = self.sftp.posix_rename(&part, remote).await {
+                return Ok(());
+            }
+            // SFTP's own will not replace a file, so the old one steps
             // aside first and goes once the new one is in its place. The
             // name it steps aside to is this copy's own, and the rename is
             // refused rather than replace anything already there.
@@ -1129,6 +1133,41 @@ mod tests {
             assert_eq!(server.at("/etc/site").0, "new");
         });
         let _ = std::fs::remove_file(local);
+    }
+
+    #[test]
+    fn a_server_that_renames_over_a_file_is_never_without_it() {
+        crate::runtime().block_on(async {
+            for steps in 0..5 {
+                let server = FakeServer::new(1000, &[1000]);
+                server.file("/srv/a", "old", 1000, 1000, 0o640);
+                {
+                    let mut disk = server.0.lock().unwrap();
+                    disk.renames_over = true;
+                    disk.changes_left = Some(steps);
+                }
+                let saved = server.connect().await.write_text("/srv/a", "new").await;
+                let now = if saved.is_ok() { "new" } else { "old" };
+                assert_eq!(server.at("/srv/a"), (now.into(), 1000, 1000, 0o640));
+                assert_eq!(saved.is_ok(), steps >= 3, "after {steps} steps");
+            }
+        });
+    }
+
+    #[test]
+    fn a_socket_is_not_a_folder() {
+        let server = FakeServer::new(1000, &[1000]);
+        server.folder("/run/me", 1000, 1000);
+        server.file("/run/me/agent", "", 1000, 1000, 0o600);
+        let mut disk = server.0.lock().unwrap();
+        disk.nodes.get_mut("/run/me/agent").unwrap().kind = Kind::Socket;
+        drop(disk);
+        crate::runtime().block_on(async {
+            let fs = server.connect().await;
+            assert!(!fs.list("/run/me").await.unwrap()[0].is_dir);
+            fs.delete("/run/me/agent").await.unwrap();
+        });
+        assert_eq!(server.paths(), ["/run/me"]);
     }
 
     #[test]

@@ -153,7 +153,6 @@ impl SftpBackend {
     /// that name. Nothing stays behind when it fails.
     async fn write_beside(&self, full: &str, bytes: &[u8]) -> Result<String, BackendError> {
         let tmp = beside(full, &format!("tmp-{}", std::process::id()));
-        // The crate's `write` opens without CREATE; open the file ourselves.
         let mut file = self
             .sftp
             .open_with_flags(
@@ -299,8 +298,9 @@ impl Backend for SftpBackend {
     }
 
     /// The new file is written whole beside the old one first, so a full
-    /// disk or a lost connection leaves the old one as it was. Most servers
-    /// won't rename over a file, so the old one steps aside for the moment
+    /// disk or a lost connection leaves the old one as it was. OpenSSH has a
+    /// rename that then puts it in place at once. Most other servers won't
+    /// rename over a file, so there the old one steps aside for the moment
     /// that takes. It keeps a name that `get` and `list` know: if this stops
     /// right there, every device goes on with the old file.
     fn replace(&self, path: &str, bytes: &[u8]) -> Result<(), BackendError> {
@@ -312,6 +312,9 @@ impl Backend for SftpBackend {
             let tmp = self.write_beside(&full, bytes).await?;
             let old = beside(&full, REPLACED);
             let swapped = async {
+                if let Ok(true) = self.sftp.posix_rename(&tmp, &full).await {
+                    return Ok(());
+                }
                 if self.sftp.rename(tmp.clone(), full.clone()).await.is_ok() {
                     return Ok(());
                 }
@@ -462,6 +465,22 @@ mod tests {
             );
         }
         assert!(stood_in, "one of them stopped with the old file aside");
+    }
+
+    #[test]
+    fn a_server_that_renames_over_a_file_is_never_without_one() {
+        for steps in 0..5 {
+            let server = vault_server();
+            {
+                let mut disk = server.0.lock().unwrap();
+                disk.renames_over = true;
+                disk.changes_left = Some(steps);
+            }
+            let result = device(&server).replace("vault.json", b"new");
+            let (now, ..) = server.at("/vault/vault.json");
+            assert_eq!(now, if result.is_ok() { "new" } else { "old" });
+            assert_eq!(result.is_ok(), steps >= 3, "after {steps} steps");
+        }
     }
 
     #[test]
