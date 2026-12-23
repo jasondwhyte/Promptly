@@ -1902,6 +1902,8 @@ mod tests {
         Open,
         /// Never: the handshake works, and then nothing is answered.
         Silent,
+        /// Accepts anyone, and never answers when asked for a session.
+        NoSession,
         /// With the password "pw".
         Password,
         /// Only through keyboard-interactive, as a PAM-only server does:
@@ -1938,7 +1940,7 @@ mod tests {
             type Error = russh::Error;
             async fn auth_none(&mut self, _user: &str) -> Result<Auth, Self::Error> {
                 let methods: &[MethodKind] = match self.mode {
-                    ServerAuth::Open => return Ok(Auth::Accept),
+                    ServerAuth::Open | ServerAuth::NoSession => return Ok(Auth::Accept),
                     ServerAuth::Silent => std::future::pending().await,
                     ServerAuth::Password => &[MethodKind::Password],
                     ServerAuth::PamPassword
@@ -1951,6 +1953,18 @@ mod tests {
                     proceed_with_methods: Some(MethodSet::from(methods)),
                     partial_success: false,
                 })
+            }
+            async fn channel_open_session(
+                &mut self,
+                _channel: Channel<server::Msg>,
+                reply: server::ChannelOpenHandle,
+                _session: &mut server::Session,
+            ) -> Result<(), Self::Error> {
+                if matches!(self.mode, ServerAuth::NoSession) {
+                    std::future::pending::<()>().await;
+                }
+                reply.accept().await;
+                Ok(())
             }
             async fn auth_password(&mut self, _user: &str, pw: &str) -> Result<Auth, Self::Error> {
                 Ok(if pw == "pw" && matches!(self.mode, ServerAuth::Password) {
@@ -2120,6 +2134,52 @@ mod tests {
         hung_up
             .recv_timeout(Duration::from_secs(5))
             .expect("the connection is closed too");
+    }
+
+    #[test]
+    fn a_session_that_never_opens_leaves_no_connection_or_forward_behind() {
+        let (port, hung_up) = crate::testing::relay(auth_only_server(ServerAuth::NoSession));
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let listen = free.local_addr().unwrap().port();
+        drop(free);
+        let endpoint = Endpoint::parse(&format!("me@127.0.0.1:{port}")).unwrap();
+        let mut params = ConnectParams::new(endpoint, AuthMethod::Interactive, TermSize::default());
+        params.forwards = vec![crate::ForwardSpec {
+            kind: crate::ForwardKind::Local,
+            bind_host: String::new(),
+            bind_port: listen,
+            target_host: "127.0.0.1".into(),
+            target_port: port,
+            auto: true,
+        }];
+        // Given up on by the time limit, and by the person before that.
+        for (limit, patience) in [(1, 30), (30, 1)] {
+            params.login_timeout = Duration::from_secs(limit);
+            let connecting = connect(
+                params.clone(),
+                Arc::new(crate::QuietPrompter),
+                Arc::new(crate::testing::TrustAny),
+            );
+            let result = crate::runtime().block_on(async {
+                tokio::time::timeout(Duration::from_secs(patience), connecting).await
+            });
+            match result {
+                Ok(Err(ConnectError::LoginTimeout { .. })) => assert_eq!(limit, 1),
+                Err(_) => assert_eq!(patience, 1),
+                Ok(other) => panic!("{:?}", other.map(|_| ())),
+            }
+            hung_up
+                .recv_timeout(Duration::from_secs(5))
+                .expect("the connection is closed");
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while std::net::TcpListener::bind(("127.0.0.1", listen)).is_err() {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the forward still has its port"
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
     }
 
     #[test]

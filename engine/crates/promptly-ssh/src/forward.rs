@@ -108,6 +108,8 @@ pub struct Connection {
     server: String,
     /// How long the server gets to open a session.
     patience: Duration,
+    /// Its links went to the connection made through it.
+    handed_on: bool,
 }
 
 impl Connection {
@@ -126,6 +128,7 @@ impl Connection {
             stopping: tokio::sync::Mutex::new(()),
             server,
             patience,
+            handed_on: false,
         }
     }
 
@@ -141,9 +144,10 @@ impl Connection {
 
     /// Everything this connection keeps open, nearest first, for use as the
     /// hops of a connection made through it.
-    pub(crate) fn into_links(self) -> Vec<Link> {
-        let mut hops = self.hops;
-        hops.push(self.link);
+    pub(crate) fn into_links(mut self) -> Vec<Link> {
+        self.handed_on = true;
+        let mut hops = std::mem::take(&mut self.hops);
+        hops.push(self.link.clone());
         hops
     }
 
@@ -312,6 +316,23 @@ impl Connection {
         for hop in &self.hops {
             hop.cutter.cut();
         }
+    }
+}
+
+/// A connection nobody holds any more is closed, as when no session could be
+/// opened on it or the person gave up. Its forwards' listeners would keep
+/// it, and their ports, for good.
+impl Drop for Connection {
+    fn drop(&mut self) {
+        if self.handed_on {
+            return;
+        }
+        for forward in self.forwards.get_mut().unwrap() {
+            if let Some(task) = forward.task.take() {
+                task.abort();
+            }
+        }
+        self.cut();
     }
 }
 

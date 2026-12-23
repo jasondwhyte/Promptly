@@ -19,6 +19,7 @@ use crate::connect::Handler;
 
 /// An authenticated connection to one server, for a session of its own or
 /// as a jump host for the next.
+#[derive(Clone)]
 pub(crate) struct Link {
     pub(crate) handle: Arc<client::Handle<Handler>>,
     pub(crate) cutter: Cutter,
