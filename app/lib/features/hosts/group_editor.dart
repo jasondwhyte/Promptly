@@ -178,6 +178,9 @@ class _GroupEditorState extends ConsumerState<_GroupEditor> {
             TextField(
               key: const Key('group-user'),
               controller: _user,
+              autocorrect: false,
+              smartDashesType: SmartDashesType.disabled,
+              smartQuotesType: SmartQuotesType.disabled,
               style: monoStyle(context, size: 13),
               decoration: const InputDecoration(labelText: 'User'),
             ),
