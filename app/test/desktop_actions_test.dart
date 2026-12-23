@@ -1,7 +1,9 @@
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:promptly/core/engine/engine.dart';
+import 'package:promptly/features/sessions/session_manager.dart';
 import 'package:promptly/features/sessions/session_body.dart';
 import 'package:promptly/features/terminal/terminal_view.dart';
 
@@ -18,6 +20,33 @@ class SelectionEngine extends FakeEngine {
 
   @override
   String? terminalSelectionText(int id) => selection;
+}
+
+/// Each connection gets its own terminal: 101, 102 and so on. The servers all
+/// call themselves the same.
+class SeveralEngine extends SelectionEngine {
+  SeveralEngine() {
+    records['hosts'] = {'h1': hostJson('h1', 'web-1'), 'h2': hostJson('h2', 'web-2')};
+    records['snippets'] = {'s1': snippetJson('s1', 'Disk', 'df -h')};
+  }
+
+  /// What was typed or pasted, after the terminal it went to.
+  final typed = <String>[];
+
+  @override
+  Stream<SshEvent> sshConnectEvents(int attemptId) {
+    connectedSessionId = 100 + attemptId;
+    return super.sshConnectEvents(attemptId);
+  }
+
+  @override
+  Stream<TerminalEvent> terminalEvents(int id) {
+    connectedSessionId = id;
+    return super.terminalEvents(id);
+  }
+
+  @override
+  void terminalPaste(int id, String text) => typed.add('$id $text');
 }
 
 void main() {
@@ -171,5 +200,112 @@ void main() {
     expect(engine.pasted, ['uptime']);
     await edit(tester, 'Copy');
     expect(clipboard, 'from the terminal');
+  });
+
+  group('a snippet from the command palette', () {
+    /// Open the palette and look for the snippet.
+    Future<Finder> lookUp(WidgetTester tester) async {
+      await chord(tester, LogicalKeyboardKey.keyP);
+      await tester.enterText(find.byKey(const Key('palette-field')), 'disk');
+      await tester.pumpAndSettle();
+      return find.byKey(const Key('palette-snippet-s1'));
+    }
+
+    /// Connect to the second host too, which puts it in front.
+    Future<void> both(WidgetTester tester, SeveralEngine engine) async {
+      await start(tester, engine);
+      await open(tester, 'Hosts');
+      await tester.tap(find.byKey(const Key('host-row-h2')));
+      await tester.pumpAndSettle();
+      expect(tester.widget<SessionBody>(find.byType(SessionBody)).entry.label, 'web-2');
+    }
+
+    testWidgets('names the session on screen and runs there', (tester) async {
+      final engine = SeveralEngine();
+      await both(tester, engine);
+      final item = await lookUp(tester);
+      expect(find.text('Run snippet Disk in web-2'), findsOneWidget);
+      await tester.tap(item);
+      await tester.pumpAndSettle();
+      expect(engine.typed, ['102 df -h']);
+    });
+
+    testWidgets('asks which session when none is on screen, by the hosts\' own names', (tester) async {
+      final engine = SeveralEngine();
+      await both(tester, engine);
+      await open(tester, 'Keys');
+      final item = await lookUp(tester);
+      expect(find.text('Run snippet Disk…'), findsOneWidget);
+      await tester.tap(item);
+      await tester.pumpAndSettle();
+      expect(engine.typed, isEmpty);
+      final dialog = find.byType(SimpleDialog);
+      expect(find.descendant(of: dialog, matching: find.text('web-1')), findsOneWidget);
+      expect(find.descendant(of: dialog, matching: find.text('web-2')), findsOneWidget);
+      // The other tab is in front; the one that was picked takes its place.
+      await tester.tap(find.descendant(of: dialog, matching: find.text('web-1')));
+      await tester.pumpAndSettle();
+      expect(engine.typed, ['101 df -h']);
+      expect(tester.widget<SessionBody>(find.byType(SessionBody)).entry.label, 'web-1');
+    });
+
+    testWidgets('still asks when only one session is left by the time it is picked', (tester) async {
+      final engine = SeveralEngine();
+      await both(tester, engine);
+      await open(tester, 'Keys');
+      final item = await lookUp(tester);
+      expect(find.text('Run snippet Disk…'), findsOneWidget);
+      final container = ProviderScope.containerOf(tester.element(find.byKey(const Key('palette-field'))));
+      final sessions = container.read(sessionManagerProvider);
+      container.read(sessionManagerProvider.notifier).close(sessions.singleWhere((e) => e.label == 'web-2').id);
+      await tester.pumpAndSettle();
+      await tester.tap(item);
+      await tester.pumpAndSettle();
+      expect(engine.typed, isEmpty);
+      await tester.tap(find.descendant(of: find.byType(SimpleDialog), matching: find.text('web-1')));
+      await tester.pumpAndSettle();
+      expect(engine.typed, ['101 df -h']);
+    });
+
+    testWidgets('names the only session, and shows it once it has run', (tester) async {
+      final engine = SeveralEngine();
+      await start(tester, engine);
+      await open(tester, 'Hosts');
+      final item = await lookUp(tester);
+      expect(find.text('Run snippet Disk in web-1'), findsOneWidget);
+      await tester.tap(item);
+      await tester.pumpAndSettle();
+      expect(engine.typed, ['101 df -h']);
+      expect(find.byType(SessionBody), findsOneWidget);
+    });
+  });
+
+  testWidgets('a snippet run from the Snippets tab brings its session to the front, whichever tab was', (tester) async {
+    final engine = SeveralEngine();
+    await start(tester, engine);
+    await open(tester, 'Hosts');
+    await tester.tap(find.byKey(const Key('host-row-h2')));
+    await tester.pumpAndSettle();
+    // The address says web-2 while web-1's tab is in front.
+    await chord(tester, LogicalKeyboardKey.tab, shift: false);
+    expect(tester.widget<SessionBody>(find.byType(SessionBody)).entry.label, 'web-1');
+    await open(tester, 'Snippets');
+    await tester.tap(find.text('Disk'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.descendant(of: find.byType(SimpleDialog), matching: find.text('web-2')));
+    await tester.pumpAndSettle();
+    expect(engine.typed, ['102 df -h']);
+    expect(tester.widget<SessionBody>(find.byType(SessionBody)).entry.label, 'web-2');
+  });
+
+  testWidgets('Session > Snippets shows the session before it offers any', (tester) async {
+    await start(tester, SeveralEngine());
+    await open(tester, 'Hosts');
+    await tester.tap(find.text('Session').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(MenuItemButton, 'Snippets…'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('drawer-snippet-s1')), findsOneWidget);
+    expect(find.byType(SessionBody), findsOneWidget);
   });
 }

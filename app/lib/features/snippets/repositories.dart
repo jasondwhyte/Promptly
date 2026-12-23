@@ -32,6 +32,9 @@ class SnippetsNotifier extends Notifier<List<Snippet>> {
     state = _load();
   }
 
+  /// The snippet as the store holds it now; see [readRecord].
+  Snippet? current(String id) => readRecord(ref.read(engineProvider), 'snippets', id, Snippet.fromJson);
+
   Snippet? byId(String? id) {
     if (id == null) return null;
     for (final s in state) {

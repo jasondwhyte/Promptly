@@ -532,7 +532,7 @@ Press Ctrl+Shift+B, or click the panel button at the left of the tab strip, to s
 Press Ctrl+Shift+P to open the command palette, then type a few letters of what you want and press Enter. It can:
 
 - Connect to any host (`Connect to web-1`).
-- Run any snippet in the focused session.
+- Run any snippet in the session you're looking at (`Run snippet Disk space in web-1`). From another screen, with more than one session open, Promptly asks which one.
 - Open a new tab, split, close a pane, or show the hosts panel.
 - Find in the session, open its files or port forwards, or reconnect it.
 - Go to any tab of the app, add a host or a snippet, or open sync settings.
@@ -598,7 +598,7 @@ To run the same command on several servers and compare the results:
 2. Tick the hosts to run it on, or tap **Select all**.
 3. Tap **Run on** (the button shows how many hosts you picked), and fill in any variables once for all of them.
 
-Each host runs the command with its saved login, without opening a terminal, and shows what it printed and its exit code. A command still running after 60 seconds is stopped, and you see what it printed by then. Of very long output, Promptly shows the last megabyte.
+Each host runs the command with its saved login, without opening a terminal, and shows what it printed and its exit code. A command still running after 60 seconds is stopped, and you see what it printed by then. Of very long output, Promptly shows the last megabyte. Up to eight hosts run at the same time, and the others wait for their turn. They all get it, even if you leave the screen, but then their results aren't kept.
 
 A host can only take part if it can log in without you: with a saved password, a key, the agent, or no login at all. Promptly also needs to have seen its host key before, so connect to a new server once in the terminal first. Hosts that can't take part say why.
 
@@ -653,7 +653,7 @@ Choose **Permissions** from a file's menu. Tick **Read**, **Write** and **Run** 
 
 ### Editing a text file
 
-Choose **Edit** from a file's menu. The file opens in a plain text editor. Press Ctrl+S or tap **Save** to write it back in place. If you close the editor with unsaved changes, Promptly asks before discarding them. Files larger than 2 MB, and files that aren't text, can't be edited here.
+Choose **Edit** from a file's menu. The file opens in a plain text editor. Press Ctrl+S or tap **Save** to write it back in place. If you close the editor with unsaved changes, Promptly asks before discarding them. If the file has changed since you opened it, Promptly asks before replacing it. Files larger than 2 MB, and files that aren't text, can't be edited here.
 
 ## 12. Port forwards
 
