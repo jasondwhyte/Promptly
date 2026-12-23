@@ -649,7 +649,7 @@ Choose **Permissions** from a file's menu. Tick **Read**, **Write** and **Run** 
 
 ### Editing a text file
 
-Choose **Edit** from a file's menu. The file opens in a plain text editor. Press Ctrl+S or tap **Save** to write it back in place. If you close the editor with unsaved changes, Promptly asks before discarding them. Files larger than 2 MB, and files that aren't text, can't be edited here.
+Choose **Edit** from a file's menu. The file opens in a plain text editor. Press Ctrl+S or tap **Save** to write it back in place. If you close the editor with unsaved changes, Promptly asks before discarding them. If the file has changed since you opened it, Promptly asks before replacing it. Files larger than 2 MB, and files that aren't text, can't be edited here.
 
 ## 12. Port forwards
 

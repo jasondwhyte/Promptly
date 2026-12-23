@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/engine/records.dart';
 import '../../core/theme/theme.dart';
 import '../../core/theme/tokens.dart';
 import 'host_colors.dart';
@@ -80,13 +81,26 @@ class _GroupEditorState extends ConsumerState<_GroupEditor> {
     } else {
       defaults['identity_id'] = _identityId;
     }
-    final saved = ref.read(groupsProvider.notifier).save(Group(
-          id: widget.group.id,
-          label: _label.text.trim().isEmpty ? widget.group.label : _label.text.trim(),
-          parentId: widget.group.parentId,
-          color: _color,
-          defaults: defaults,
-        ));
+    final edited = Group(
+      id: widget.group.id,
+      label: _label.text.trim().isEmpty ? widget.group.label : _label.text.trim(),
+      parentId: widget.group.parentId,
+      color: _color,
+      defaults: defaults,
+    );
+    final groups = ref.read(groupsProvider.notifier);
+    // Sync may have changed it while this was open: what was not touched
+    // here stays as it is now.
+    final saved = groups.save(
+      Group.fromJson(
+        mergeEdit(
+          opened: widget.group.toJson(),
+          edited: edited.toJson(),
+          now: groups.byId(widget.group.id)?.toJson(),
+          deep: const {'defaults'},
+        ),
+      ),
+    );
     ref.invalidate(hostsProvider);
     Navigator.pop(context, saved);
   }
