@@ -251,7 +251,13 @@ class _HostEditorScreenState extends ConsumerState<HostEditorScreen> {
     final engine = ref.read(engineProvider);
     final hosts = ref.read(hostsProvider.notifier);
     // The host as it is now: sync may have changed it while the form was open.
-    final now = hosts.byId(_original.id);
+    final Host? now;
+    try {
+      now = hosts.current(_original.id);
+    } catch (e) {
+      setState(() => _error = 'Could not read the saved host, so nothing was changed: $e');
+      return;
+    }
     final savedAuth = (now ?? _original).auth;
 
     HostAuth auth;
@@ -460,6 +466,12 @@ class _HostEditorScreenState extends ConsumerState<HostEditorScreen> {
             ],
           ),
         ),
+        // Under the Save button, where it is seen however long the form is.
+        if (_error != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
+            child: Text(_error!, style: TextStyle(color: t.danger)),
+          ),
         Expanded(
           child: Form(
             key: _form,
@@ -931,10 +943,6 @@ class _HostEditorScreenState extends ConsumerState<HostEditorScreen> {
                     ),
                   ],
                 ),
-                if (_error != null) ...[
-                  const SizedBox(height: 16),
-                  Text(_error!, style: TextStyle(color: t.danger)),
-                ],
                 if (!_isNew) ...[
                   const SizedBox(height: 24),
                   OutlinedButton.icon(

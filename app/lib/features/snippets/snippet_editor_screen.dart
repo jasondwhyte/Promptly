@@ -28,6 +28,7 @@ class _SnippetEditorScreenState extends ConsumerState<SnippetEditorScreen> {
   final Map<String, TextEditingController> _defaults = {};
   final Map<String, TextEditingController> _prompts = {};
   List<String> _names = const [];
+  String? _error;
 
   /// What the form described before anything on it changed.
   late final Snippet _opened;
@@ -89,17 +90,22 @@ class _SnippetEditorScreenState extends ConsumerState<SnippetEditorScreen> {
   void _save() {
     if (!(_form.currentState?.validate() ?? false)) return;
     final snippets = ref.read(snippetsProvider.notifier);
-    // Sync may have changed it while the form was open: what was not touched
-    // here stays as it is now.
-    snippets.save(
-      Snippet.fromJson(
-        mergeEdit(
-          opened: _opened.toJson(),
-          edited: _formSnippet().toJson(),
-          now: snippets.byId(_original.id)?.toJson(),
+    try {
+      // Sync may have changed it while the form was open: what was not touched
+      // here stays as it is now.
+      snippets.save(
+        Snippet.fromJson(
+          mergeEdit(
+            opened: _opened.toJson(),
+            edited: _formSnippet().toJson(),
+            now: snippets.current(_original.id)?.toJson(),
+          ),
         ),
-      ),
-    );
+      );
+    } catch (e) {
+      setState(() => _error = 'Could not save the snippet: $e');
+      return;
+    }
     context.go('/snippets');
   }
 
@@ -153,6 +159,12 @@ class _SnippetEditorScreenState extends ConsumerState<SnippetEditorScreen> {
             ],
           ),
         ),
+        // Under the Save button, where it is seen however long the form is.
+        if (_error != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
+            child: Text(_error!, style: TextStyle(color: t.danger)),
+          ),
         Expanded(
           child: Form(
             key: _form,

@@ -9,14 +9,27 @@ List<T> decodeRecords<T>(Iterable<StoreRecord> records, T Function(Map<String, d
   final out = <T>[];
   for (final r in records) {
     try {
-      final json = jsonDecode(r.json) as Map<String, dynamic>;
-      json['id'] ??= r.id;
-      out.add(fromJson(json));
+      out.add(_decode(r, fromJson));
     } catch (_) {
       // Unreadable: skipped, and the rest still show.
     }
   }
   return out;
+}
+
+T _decode<T>(StoreRecord r, T Function(Map<String, dynamic>) fromJson) {
+  final json = jsonDecode(r.json) as Map<String, dynamic>;
+  json['id'] ??= r.id;
+  return fromJson(json);
+}
+
+/// One record as the store holds it now, or null when it has gone. A list
+/// on screen is read again only after a sync run ends, so what is about to
+/// be saved over is read here instead. Throws when it can't be read: that
+/// is no reason to take it for gone.
+T? readRecord<T>(Engine engine, String collection, String id, T Function(Map<String, dynamic>) fromJson) {
+  final r = engine.recordGet(collection, id);
+  return r == null ? null : _decode(r, fromJson);
 }
 
 /// What to save from a form that may have been open while sync brought in

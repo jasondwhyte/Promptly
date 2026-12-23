@@ -594,8 +594,10 @@ class FakeEngine implements Engine {
   List<StoreRecord> recordsList(String collection) => [
     for (final e in (records[collection] ?? {}).entries) StoreRecord(id: e.key, json: e.value),
   ];
+  Object? failRecordGet;
   @override
   StoreRecord? recordGet(String collection, String id) {
+    if (failRecordGet case final e?) throw e;
     final json = records[collection]?[id];
     return json == null ? null : StoreRecord(id: id, json: json);
   }
@@ -1468,12 +1470,21 @@ void main() {
   });
 
   group('an editor open while another device changes the same record', () {
-    /// Changes `from` to `to` in a record, as sync does.
-    Future<void> elsewhere(WidgetTester tester, FakeEngine engine, String list, String id, String from, String to) async {
+    /// Changes `from` to `to` in a record, as sync does. The lists hear of
+    /// it only when the run ends, so mostly after an editor has saved.
+    Future<void> elsewhere(
+      WidgetTester tester,
+      FakeEngine engine,
+      String list,
+      String id,
+      String from,
+      String to, {
+      bool ended = true,
+    }) async {
       final record = engine.records[list]![id]!;
       expect(record, contains(from));
       engine.records[list]![id] = record.replaceFirst(from, to);
-      engine.landChanges();
+      if (ended) engine.landChanges();
       await tester.pumpAndSettle();
     }
 
@@ -1496,7 +1507,7 @@ void main() {
       engine.records['hosts'] = {'h1': hostJson('h1', 'nas')};
       await editHost(tester, engine);
       await elsewhere(tester, engine, 'hosts', 'h1', '"port":22', '"port":2222');
-      await elsewhere(tester, engine, 'hosts', 'h1', '{"kind":"interactive"}', '{"kind":"agent"}');
+      await elsewhere(tester, engine, 'hosts', 'h1', '{"kind":"interactive"}', '{"kind":"agent"}', ended: false);
       await tester.enterText(find.byKey(const Key('host-label')), 'storage');
       await saveHost(tester);
       final saved = engine.records['hosts']!['h1']!;
@@ -1542,7 +1553,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('Edit'));
       await tester.pumpAndSettle();
-      await elsewhere(tester, engine, 'snippets', 's1', 'df -h', 'df -hT');
+      await elsewhere(tester, engine, 'snippets', 's1', 'df -h', 'df -hT', ended: false);
       await tester.enterText(find.byKey(const Key('snippet-label')), 'Space');
       await tester.tap(find.byKey(const Key('snippet-save')));
       await tester.pumpAndSettle();
@@ -1561,11 +1572,37 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.byTooltip('Edit group'));
       await tester.pumpAndSettle();
-      await elsewhere(tester, engine, 'groups', 'g1', '"username":"ops"', '"username":"root"');
+      await elsewhere(tester, engine, 'groups', 'g1', '"username":"ops"', '"username":"root"', ended: false);
       await tester.enterText(find.byKey(const Key('group-port')), '2222');
       await tester.tap(find.text('Save'));
       await tester.pumpAndSettle();
       expect(engine.records['groups']!['g1'], contains('"defaults":{"username":"root","port":2222}'));
+    });
+
+    testWidgets('starring a host leaves the rest as it is now', (tester) async {
+      final engine = FakeEngine()..configured();
+      engine.records['hosts'] = {'h1': hostJson('h1', 'nas')};
+      await tester.pumpWidget(app(engine));
+      await tester.pumpAndSettle();
+      await elsewhere(tester, engine, 'hosts', 'h1', '"port":22', '"port":2222', ended: false);
+      final container = ProviderScope.containerOf(tester.element(find.text('nas').first));
+      container.read(hostsProvider.notifier).toggleFavourite('h1');
+      expect(engine.records['hosts']!['h1'], allOf(contains('"favourite":true'), contains('"port":2222')));
+    });
+
+    testWidgets('nothing is saved over a record that cannot be read', (tester) async {
+      final engine = FakeEngine()..configured();
+      engine.records['hosts'] = {'h1': hostJson('h1', 'nas')};
+      await editHost(tester, engine);
+      final before = engine.records['hosts']!['h1'];
+      engine.failRecordGet = 'database is locked';
+      await tester.enterText(find.byKey(const Key('host-label')), 'storage');
+      await saveHost(tester);
+      expect(find.textContaining('database is locked'), findsOneWidget);
+      expect(engine.records['hosts']!['h1'], before);
+      engine.failRecordGet = null;
+      await saveHost(tester);
+      expect(engine.records['hosts']!['h1'], contains('"label":"storage"'));
     });
   });
 

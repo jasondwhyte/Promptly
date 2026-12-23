@@ -39,6 +39,7 @@ class _GroupEditorState extends ConsumerState<_GroupEditor> {
   late String? _jumpHostId = widget.group.defaults['jump_host_id'] as String?;
   String? _portError;
   String? _labelError;
+  String? _error;
 
   @override
   void dispose() {
@@ -89,18 +90,24 @@ class _GroupEditorState extends ConsumerState<_GroupEditor> {
       defaults: defaults,
     );
     final groups = ref.read(groupsProvider.notifier);
-    // Sync may have changed it while this was open: what was not touched
-    // here stays as it is now.
-    final saved = groups.save(
-      Group.fromJson(
-        mergeEdit(
-          opened: widget.group.toJson(),
-          edited: edited.toJson(),
-          now: groups.byId(widget.group.id)?.toJson(),
-          deep: const {'defaults'},
+    final Group saved;
+    try {
+      // Sync may have changed it while this was open: what was not touched
+      // here stays as it is now.
+      saved = groups.save(
+        Group.fromJson(
+          mergeEdit(
+            opened: widget.group.toJson(),
+            edited: edited.toJson(),
+            now: groups.current(widget.group.id)?.toJson(),
+            deep: const {'defaults'},
+          ),
         ),
-      ),
-    );
+      );
+    } catch (e) {
+      setState(() => _error = 'Could not save the group: $e');
+      return;
+    }
     ref.invalidate(hostsProvider);
     Navigator.pop(context, saved);
   }
@@ -120,7 +127,7 @@ class _GroupEditorState extends ConsumerState<_GroupEditor> {
     if (ok != true || !mounted) return;
     final hosts = ref.read(hostsProvider.notifier);
     for (final h in ref.read(hostsProvider)) {
-      if (h.groupId == widget.group.id) hosts.save(h.copyWith(groupId: null));
+      if (h.groupId == widget.group.id) hosts.update(h.id, (h) => h.copyWith(groupId: null));
     }
     ref.read(groupsProvider.notifier).delete(widget.group.id);
     if (mounted) Navigator.pop(context);
@@ -246,6 +253,10 @@ class _GroupEditorState extends ConsumerState<_GroupEditor> {
                   label: const Text('Delete group'),
                 ),
               ),
+            ],
+            if (_error != null) ...[
+              const SizedBox(height: 12),
+              Text(_error!, style: TextStyle(color: t.danger)),
             ],
           ],
         ),

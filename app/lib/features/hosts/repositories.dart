@@ -43,15 +43,19 @@ class HostsNotifier extends Notifier<List<Host>> {
     state = _load();
   }
 
-  void markConnected(String id) {
-    final host = byId(id);
-    if (host != null) save(host.copyWith(lastConnectedAt: DateTime.now()));
+  void markConnected(String id) => update(id, (h) => h.copyWith(lastConnectedAt: DateTime.now()));
+
+  void toggleFavourite(String id) => update(id, (h) => h.copyWith(favourite: !h.favourite));
+
+  /// Change one thing about a host and leave the rest as it is now, also
+  /// what sync brought in since the list was read.
+  void update(String id, Host Function(Host) change) {
+    final host = current(id);
+    if (host != null) save(change(host));
   }
 
-  void toggleFavourite(String id) {
-    final host = byId(id);
-    if (host != null) save(host.copyWith(favourite: !host.favourite));
-  }
+  /// The host as the store holds it now; see [readRecord].
+  Host? current(String id) => readRecord(ref.read(engineProvider), 'hosts', id, Host.fromJson);
 
   Host? byId(String id) {
     for (final h in state) {
@@ -87,6 +91,9 @@ class GroupsNotifier extends Notifier<List<Group>> {
     ref.read(engineProvider).recordDelete('groups', id);
     state = _load();
   }
+
+  /// The group as the store holds it now; see [readRecord].
+  Group? current(String id) => readRecord(ref.read(engineProvider), 'groups', id, Group.fromJson);
 
   Group? byId(String? id) {
     if (id == null) return null;
