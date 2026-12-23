@@ -278,6 +278,10 @@ pub struct VaultConfig {
     /// under the new one could not be written yet.
     #[serde(default)]
     pub snapshot_due: bool,
+    /// This device made the vault and is not done enrolling in it: its
+    /// record and every secret it has still have to go up.
+    #[serde(default)]
+    pub setup_due: bool,
 }
 
 impl VaultConfig {
@@ -755,7 +759,7 @@ fn put_device_record(store: &Store, device: &DeviceId, name: &str) -> Result<(),
 /// a first sync. `keep_markers` is for the same vault under a new key:
 /// everything read before stays read.
 pub fn finish_setup(
-    config: VaultConfig,
+    mut config: VaultConfig,
     dek: &Dek,
     vault: &Vault,
     first_snapshot: bool,
@@ -796,6 +800,11 @@ pub fn finish_setup(
             .compact(&vault, first_snapshot || plan.newly_kept)
             .map_err(|e| e.to_string())?;
         save_kept(&store, &plan.kept)?;
+        if config.setup_due {
+            config.setup_due = false;
+            config.snapshot_due = false;
+            save_config(&store, &config)?;
+        }
         if let Ok(bytes) = vault.total_bytes() {
             ENGINE.status.lock().unwrap().vault_bytes = bytes;
         }
@@ -814,32 +823,26 @@ pub fn finish_setup(
 
 /// Enrol this device in the vault it has just made. The vault is in its
 /// folder from here on, so the recovery code must reach the person whatever
-/// follows. A setup that stops part way is said on the Sync screen, and the
-/// next sync finishes it: every secret here still goes up, and a snapshot
-/// is owed. Without the vault's key, which this device could not keep, the
-/// Sync screen asks for the passphrase first.
+/// follows. The configuration says the setup is owed until all of it is
+/// done, so one that stops part way is said on the Sync screen, and the next
+/// sync finishes it. Without the vault's key, which this device could not
+/// keep, the Sync screen asks for the passphrase first.
 pub fn enrol_creator(config: VaultConfig, vault: &Vault) {
+    let config = VaultConfig {
+        snapshot_due: true,
+        setup_due: true,
+        ..config
+    };
     let Err(mut trouble) = finish_setup(config.clone(), vault.dek(), vault, true, false) else {
         return;
     };
-    let owe = || -> Result<(), String> {
-        let store = store()?;
-        if dek().ok().as_ref() != Some(vault.dek()) {
-            // Stopped before the markers of a vault it had earlier went.
-            store.reset_sync_state().map_err(|e| e.to_string())?;
-        }
-        for id in secrets().list().map_err(|e| e.to_string())? {
-            if id != DEK_SECRET_ID {
-                note_edited_offline(&store, &id)?;
-            }
-        }
-        let config = VaultConfig {
-            snapshot_due: true,
-            ..config
-        };
-        save_config(&store, &config)
-    };
-    if let Err(e) = owe() {
+    // It keeps the key and the configuration first, but may have stopped at
+    // those.
+    if dek().is_ok_and(|kept| kept != *vault.dek()) {
+        // From a vault it had earlier: it must not lock anything in this one.
+        let _ = secrets().delete(DEK_SECRET_ID);
+    }
+    if let Err(e) = store().and_then(|store| save_config(&store, &config)) {
         trouble = format!("{trouble} ({e})");
     }
     {
@@ -854,8 +857,9 @@ pub fn enrol_creator(config: VaultConfig, vault: &Vault) {
 
 /// After a pull: the vault's secrets onto disk, then this device's own up.
 /// Those saved while sync was off keep this device's copy and go up, on the
-/// join or, when the join stopped part way, on the next round. On a join,
-/// every secret the vault lacks goes up too.
+/// join or, when the join stopped part way, on the next round. When joining,
+/// or finishing the setup of a vault made here, every secret the vault lacks
+/// goes up too.
 fn reconcile_secrets(store: &Store, dek: &Dek, joining: bool) -> Result<(), String> {
     let edited = edited_offline(store);
     apply_pulled_secrets(store, dek, &edited)?;
@@ -1134,7 +1138,10 @@ pub fn sync_once() -> Result<(), String> {
         if is_removed(&store, vault.device()) {
             return Err(removed_failure());
         }
-        reconcile_secrets(&store, &dek, false)?;
+        if config.setup_due {
+            put_device_record(&store, vault.device(), &config.device_name)?;
+        }
+        reconcile_secrets(&store, &dek, config.setup_due)?;
         apply_pulled_known_hosts(&store)?;
         // A key change that stopped part way: lock again whatever secrets
         // are still under the old key, from this device's copies.
@@ -1147,8 +1154,9 @@ pub fn sync_once() -> Result<(), String> {
         let force = plan.newly_kept || config.snapshot_due;
         store.compact(&vault, force).map_err(|e| e.to_string())?;
         save_kept(&store, &plan.kept)?;
-        if config.snapshot_due {
+        if config.snapshot_due || config.setup_due {
             config.snapshot_due = false;
+            config.setup_due = false;
             save_config(&store, &config)?;
         }
         let bytes = vault.total_bytes().ok();
@@ -1262,7 +1270,9 @@ pub fn unlock_again(
     }
     if !same_vault || dek().ok().as_ref() != Some(vault.dek()) {
         config.vault_id = vault.vault_id().to_string();
-        return finish_setup(config, vault.dek(), &vault, true, same_vault);
+        // A setup that never got as far as keeping the key starts over.
+        let keep_markers = same_vault && !config.setup_due;
+        return finish_setup(config, vault.dek(), &vault, true, keep_markers);
     }
     save_config(&store, &config)?;
     {
@@ -1698,6 +1708,7 @@ mod tests {
             host_id: None,
             manifest_keys: Some(manifest.keys_fingerprint()),
             snapshot_due: false,
+            setup_due: false,
         };
         let code = join_code(&config, &B64.encode(vault.dek().0)).unwrap();
         let join = |code: &str, manifest: &Manifest| {
@@ -1830,34 +1841,11 @@ mod tests {
         }
     }
 
-    /// Run by the test below, since both need the app's own store.
-    fn creating_a_vault_gives_the_recovery_code_though_the_first_sync_fails(
-        folder: &std::path::Path,
-    ) {
-        // A file where the vault keeps its devices: the vault file can be
-        // written, and nothing after it.
-        std::fs::create_dir_all(folder).unwrap();
-        std::fs::write(folder.join("devices"), b"in the way").unwrap();
-        let id = format!("early-{}", uuid::Uuid::new_v4());
-        secrets().put(&id, b"hunter2").unwrap();
-        let made = sync_create_local_folder(
-            folder.to_string_lossy().into_owned(),
-            "first passphrase".into(),
-            "Test box".into(),
-        )
-        .expect("the vault is there, so its code has to be shown");
-        assert!(
-            status().unwrap().last_error.is_some(),
-            "and what went wrong"
-        );
-        assert_eq!(config().unwrap().unwrap().vault_id, made.vault_id);
-
-        // Once the folder works again the next sync finishes the setup.
-        std::fs::remove_file(folder.join("devices")).unwrap();
-        sync_once().unwrap();
-        assert_eq!(status().unwrap().last_error, None);
+    /// Whether the vault in `folder`, opened with its recovery code as
+    /// another device would, holds the secret `id`.
+    fn holds_secret(folder: &std::path::Path, code: &str, id: &str) -> bool {
         let backend = LocalFolder::new(folder);
-        let code = RecoveryCode::parse(&made.recovery_code).unwrap();
+        let code = RecoveryCode::parse(code).unwrap();
         let other = DeviceId::generate();
         let vault = Vault::open_with_recovery(&backend, other.clone(), &code).unwrap();
         let mut state = promptly_vault::State::new();
@@ -1868,13 +1856,68 @@ mod tests {
                 &mut promptly_vault::Clock::new(other),
             )
             .unwrap();
+        let held = state.list(Collection::Secrets);
+        held.iter().any(|(found, _)| **found == *id)
+    }
+
+    /// Run by the test below, since both need the app's own store.
+    fn creating_a_vault_gives_the_recovery_code_whatever_fails_after(root: &std::path::Path) {
+        let id = format!("early-{}", uuid::Uuid::new_v4());
+        secrets().put(&id, b"hunter2").unwrap();
+        let create = |folder: &std::path::Path| {
+            std::fs::create_dir_all(folder).unwrap();
+            let path = folder.to_string_lossy().into_owned();
+            let made = sync_create_local_folder(path, "first passphrase".into(), "Box".into())
+                .expect("the vault is there, so its code has to be shown");
+            assert!(
+                status().unwrap().last_error.is_some(),
+                "and what went wrong"
+            );
+            let kept = config().unwrap().expect("sync is set up");
+            assert_eq!(kept.vault_id, made.vault_id);
+            assert!(kept.setup_due && kept.snapshot_due);
+            made
+        };
+        let done = || {
+            assert_eq!(status().unwrap().last_error, None);
+            let kept = config().unwrap().unwrap();
+            assert!(!kept.setup_due && !kept.snapshot_due);
+        };
+
+        // A file where the vault keeps its devices: the vault file can be
+        // written, and nothing after it.
+        let folder = root.join("early");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("devices"), b"in the way").unwrap();
+        let made = create(&folder);
+        // Once the folder works again the next sync finishes the setup.
+        std::fs::remove_file(folder.join("devices")).unwrap();
+        // Not before this device's own secrets can be read, though.
+        let own = crate::api::engine::data_dir().join("secrets");
+        let unreadable = own.join(format!("bad-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&unreadable).unwrap();
+        assert!(sync_once().is_err());
+        assert!(config().unwrap().unwrap().setup_due);
+        std::fs::remove_dir(&unreadable).unwrap();
+        sync_once().unwrap();
+        done();
         assert!(
-            state
-                .list(Collection::Secrets)
-                .iter()
-                .any(|(found, _)| **found == *id),
+            holds_secret(&folder, &made.recovery_code, &id),
             "a password saved before goes up too"
         );
+        disconnect().unwrap();
+
+        // The key itself can't be kept: a folder has its name.
+        let in_the_way = own.join(DEK_SECRET_ID);
+        std::fs::create_dir_all(in_the_way.join("x")).unwrap();
+        let folder = root.join("early-key");
+        let made = create(&folder);
+        std::fs::remove_dir_all(&in_the_way).unwrap();
+        assert!(sync_once().is_err(), "it asks for the passphrase first");
+        unlock_again(Some("first passphrase".into()), None, false).unwrap();
+        done();
+        assert!(holds_secret(&folder, &made.recovery_code, &id));
+
         secrets().delete(&id).unwrap();
         disconnect().unwrap();
     }
@@ -1890,7 +1933,7 @@ mod tests {
         std::env::set_var("PROMPTLY_FAST_KDF", "1");
         let folder = root.join("vault");
         std::fs::create_dir_all(&folder).unwrap();
-        creating_a_vault_gives_the_recovery_code_though_the_first_sync_fails(&root.join("early"));
+        creating_a_vault_gives_the_recovery_code_whatever_fails_after(&root);
         let path = folder.to_string_lossy().into_owned();
         let setup =
             sync_create_local_folder(path.clone(), "first passphrase".into(), "Test box".into())

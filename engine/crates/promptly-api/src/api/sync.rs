@@ -189,6 +189,7 @@ pub fn sync_create_local_folder(
         host_id: None,
         manifest_keys,
         snapshot_due: false,
+        setup_due: false,
     };
     sync_engine::enrol_creator(config, &vault);
     Ok(SyncSetupResult {
@@ -229,6 +230,7 @@ pub fn sync_join_local_folder(
         host_id: None,
         manifest_keys,
         snapshot_due: false,
+        setup_due: false,
     };
     sync_engine::finish_setup(config, vault.dek(), &vault, true, false)
 }
@@ -269,6 +271,7 @@ pub fn sync_create_sftp(
         host_id: Some(host_id),
         manifest_keys,
         snapshot_due: false,
+        setup_due: false,
     };
     sync_engine::enrol_creator(config, &vault);
     Ok(SyncSetupResult {
@@ -309,6 +312,7 @@ pub fn sync_join_sftp(
         host_id: Some(host_id),
         manifest_keys,
         snapshot_due: false,
+        setup_due: false,
     };
     sync_engine::finish_setup(config, vault.dek(), &vault, true, false)
 }
