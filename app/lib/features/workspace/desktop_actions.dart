@@ -73,7 +73,7 @@ class DesktopActions {
   /// The focused session while its terminal can be seen: the Sessions tab
   /// is showing and no dialog is over it. The menus and shortcuts work on
   /// every screen, and must not reach into a terminal behind the one shown.
-  SessionEntry? get _onScreen {
+  SessionEntry? get onScreen {
     final path = GoRouter.of(context).routerDelegate.currentConfiguration.uri.path;
     final covered = !(ModalRoute.isCurrentOf(context) ?? true);
     return !covered && RegExp(r'^/sessions(/\d+)?$').hasMatch(path) ? focused : null;
@@ -90,13 +90,13 @@ class DesktopActions {
 
   Future<void> copy() async {
     if (_toTextField(CopySelectionTextIntent.copy)) return;
-    final text = _onScreen?.controller?.selectionText();
+    final text = onScreen?.controller?.selectionText();
     if (text != null && text.isNotEmpty) await Clipboard.setData(ClipboardData(text: text));
   }
 
   Future<void> paste() async {
     if (_toTextField(const PasteTextIntent(SelectionChangedCause.keyboard))) return;
-    final c = _onScreen?.controller;
+    final c = onScreen?.controller;
     if (c == null) return;
     final data = await Clipboard.getData(Clipboard.kTextPlain);
     var text = data?.text;
@@ -127,7 +127,10 @@ class DesktopActions {
 
   void snippets() {
     final e = focused;
-    if (e != null) showSnippetsDrawer(context, ref, e);
+    if (e == null) return;
+    // From another screen, show first which session it is.
+    if (onScreen == null) context.go('/sessions');
+    showSnippetsDrawer(context, ref, e);
   }
 
   void files() {
