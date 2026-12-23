@@ -35,7 +35,8 @@ import 'package:promptly/features/workspace/workspace_screen.dart';
 import 'package:promptly/features/updates/updates.dart';
 import 'package:promptly/features/lock/app_lock.dart';
 import 'package:promptly/features/sync/sync_screen.dart' show SyncScreen;
-import 'package:promptly/features/hosts/repositories.dart' show hostsProvider;
+import 'package:promptly/features/hosts/repositories.dart' show hostsProvider, identitiesProvider;
+import 'package:promptly/features/hosts/session_labels.dart';
 import 'package:promptly/features/snippets/repositories.dart' show snippetsProvider;
 import 'package:promptly/core/router.dart' show routerProvider;
 
@@ -597,8 +598,10 @@ class FakeEngine implements Engine {
   List<StoreRecord> recordsList(String collection) => [
     for (final e in (records[collection] ?? {}).entries) StoreRecord(id: e.key, json: e.value),
   ];
+  Object? failRecordGet;
   @override
   StoreRecord? recordGet(String collection, String id) {
+    if (failRecordGet case final e?) throw e;
     final json = records[collection]?[id];
     return json == null ? null : StoreRecord(id: id, json: json);
   }
@@ -1523,6 +1526,192 @@ void main() {
     await save();
     expect(engine.secrets, isEmpty);
     expect(engine.records['hosts']!.values.single, isNot(contains('p1')));
+  });
+
+  group('an editor open while another device changes the same record', () {
+    /// Changes `from` to `to` in a record, as sync does. The lists hear of
+    /// it only when the run ends, so mostly after an editor has saved.
+    Future<void> elsewhere(
+      WidgetTester tester,
+      FakeEngine engine,
+      String list,
+      String id,
+      String from,
+      String to, {
+      bool ended = true,
+    }) async {
+      final record = engine.records[list]![id]!;
+      expect(record, contains(from));
+      engine.records[list]![id] = record.replaceFirst(from, to);
+      if (ended) engine.landChanges();
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> editHost(WidgetTester tester, FakeEngine engine) async {
+      await tester.pumpWidget(app(engine));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Host actions').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Edit'));
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> saveHost(WidgetTester tester) async {
+      await tester.tap(find.byKey(const Key('host-save')));
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('the host editor saves only what was changed on it', (tester) async {
+      final engine = FakeEngine()..configured();
+      engine.records['hosts'] = {'h1': hostJson('h1', 'nas')};
+      await editHost(tester, engine);
+      await elsewhere(tester, engine, 'hosts', 'h1', '"port":22', '"port":2222');
+      await elsewhere(tester, engine, 'hosts', 'h1', '{"kind":"interactive"}', '{"kind":"agent"}', ended: false);
+      await tester.enterText(find.byKey(const Key('host-label')), 'storage');
+      await saveHost(tester);
+      final saved = engine.records['hosts']!['h1']!;
+      expect(saved, contains('"label":"storage"'));
+      expect(saved, contains('"port":2222'));
+      expect(saved, contains('"auth":{"kind":"agent"}'));
+    });
+
+    testWidgets('a password saved elsewhere meanwhile stays, unless one is typed here', (tester) async {
+      const none = '"auth":{"kind":"password"}';
+      const other = '"auth":{"kind":"password","password_secret_id":"p2"}';
+      final engine = FakeEngine()..configured();
+      engine.records['hosts'] = {'h1': hostJson('h1', 'nas', auth: '{"kind":"password"}')};
+      await editHost(tester, engine);
+      engine.secrets['p2'] = 'theirs';
+      await elsewhere(tester, engine, 'hosts', 'h1', none, other);
+      await tester.enterText(find.byKey(const Key('host-label')), 'storage');
+      await saveHost(tester);
+      expect(engine.records['hosts']!['h1'], contains(other));
+      expect(engine.secrets, {'p2': 'theirs'});
+
+      engine.records['hosts'] = {'h1': hostJson('h1', 'nas', auth: '{"kind":"password"}')};
+      engine.secrets.clear();
+      await tester.pumpWidget(const SizedBox());
+      await editHost(tester, engine);
+      engine.secrets['p2'] = 'theirs';
+      await elsewhere(tester, engine, 'hosts', 'h1', none, other);
+      await scrollTo(tester, find.byKey(const Key('host-password-note')));
+      await tester.enterText(find.byKey(const Key('host-password')), 'ours');
+      await saveHost(tester);
+      expect(engine.records['hosts']!['h1'], contains(other));
+      expect(engine.secrets, {'p2': 'ours'}, reason: 'no second password is left behind');
+    });
+
+    testWidgets('the snippet editor saves only what was changed on it', (tester) async {
+      final engine = FakeEngine()..configured();
+      engine.records['snippets'] = {'s1': snippetJson('s1', 'Disk', 'df -h')};
+      await tester.pumpWidget(app(engine));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Snippets').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Snippet actions'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Edit'));
+      await tester.pumpAndSettle();
+      await elsewhere(tester, engine, 'snippets', 's1', 'df -h', 'df -hT', ended: false);
+      await tester.enterText(find.byKey(const Key('snippet-label')), 'Space');
+      await tester.tap(find.byKey(const Key('snippet-save')));
+      await tester.pumpAndSettle();
+      final saved = engine.records['snippets']!['s1']!;
+      expect(saved, contains('"label":"Space"'));
+      expect(saved, contains('"command":"df -hT"'));
+    });
+
+    testWidgets('the group editor saves only what was changed on it', (tester) async {
+      final engine = FakeEngine()..configured();
+      engine.records['groups'] = {
+        'g1': '{"id":"g1","label":"Lab","parent_id":null,"color":null,"defaults":{"username":"ops","port":22}}',
+      };
+      engine.records['hosts'] = {'h1': hostJson('h1', 'nas', group: 'g1')};
+      await tester.pumpWidget(app(engine));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Edit group'));
+      await tester.pumpAndSettle();
+      await elsewhere(tester, engine, 'groups', 'g1', '"username":"ops"', '"username":"root"', ended: false);
+      await tester.enterText(find.byKey(const Key('group-port')), '2222');
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+      expect(engine.records['groups']!['g1'], contains('"defaults":{"username":"root","port":2222}'));
+    });
+
+    testWidgets('starring a host leaves the rest as it is now', (tester) async {
+      final engine = FakeEngine()..configured();
+      engine.records['hosts'] = {'h1': hostJson('h1', 'nas')};
+      await tester.pumpWidget(app(engine));
+      await tester.pumpAndSettle();
+      await elsewhere(tester, engine, 'hosts', 'h1', '"port":22', '"port":2222', ended: false);
+      final container = ProviderScope.containerOf(tester.element(find.text('nas').first));
+      container.read(hostsProvider.notifier).toggleFavourite('h1');
+      expect(engine.records['hosts']!['h1'], allOf(contains('"favourite":true'), contains('"port":2222')));
+    });
+
+    testWidgets('deleting a group takes out the hosts in it now, and no others', (tester) async {
+      final engine = FakeEngine()..configured();
+      String group(String id) => '{"id":"$id","label":"Group $id","parent_id":null,"color":null,"defaults":{}}';
+      engine.records['groups'] = {'g1': group('g1'), 'g2': group('g2')};
+      engine.records['hosts'] = {
+        'h1': hostJson('h1', 'nas', group: 'g1'),
+        'h2': hostJson('h2', 'web', group: 'g1'),
+        'h3': hostJson('h3', 'db', group: 'g2'),
+      };
+      await tester.pumpWidget(app(engine));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Edit group').first);
+      await tester.pumpAndSettle();
+      expect(find.text('Group g1'), findsWidgets);
+      await elsewhere(tester, engine, 'hosts', 'h2', '"group_id":"g1"', '"group_id":"g2"', ended: false);
+      await elsewhere(tester, engine, 'hosts', 'h3', '"group_id":"g2"', '"group_id":"g1"', ended: false);
+      await tester.ensureVisible(find.byKey(const Key('group-delete')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('group-delete')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, 'Delete'));
+      await tester.pumpAndSettle();
+      expect(engine.records['groups']!.keys, ['g2']);
+      expect(engine.records['hosts']!['h1'], contains('"group_id":null'));
+      expect(engine.records['hosts']!['h2'], contains('"group_id":"g2"'), reason: 'moved elsewhere meanwhile');
+      expect(engine.records['hosts']!['h3'], contains('"group_id":null'), reason: 'came in meanwhile');
+    });
+
+    test('a key and the session labels keep what changed elsewhere too', () {
+      final engine = FakeEngine();
+      String key(String label) =>
+          '{"id":"k1","label":"$label","key_type":"ed25519","public_key":"ssh-ed25519 A","private_key_secret_id":"p1","sync":"vault"}';
+      String labels(List<String> ids) => jsonEncode([for (final id in ids) SessionLabel(id: id, name: id, color: 'red').toJson()]);
+      engine.records['identities'] = {'k1': key('Laptop')};
+      engine.settings[sessionLabelsKey] = labels(['a', 'b']);
+      final container = ProviderContainer(overrides: [engineProvider.overrideWithValue(engine)]);
+      addTearDown(container.dispose);
+      expect(container.read(identitiesProvider).single.label, 'Laptop');
+      expect(container.read(sessionLabelsProvider), hasLength(2));
+
+      engine.records['identities']!['k1'] = key('Work laptop');
+      container.read(identitiesProvider.notifier).setLocalOnly('k1', true);
+      expect(engine.records['identities']!['k1'], allOf(contains('Work laptop'), contains('local_only')));
+
+      engine.settings[sessionLabelsKey] = labels(['a', 'b', 'c']);
+      container.read(sessionLabelsProvider.notifier).delete('a');
+      expect(container.read(sessionLabelsProvider).map((l) => l.id), ['b', 'c']);
+    });
+
+    testWidgets('nothing is saved over a record that cannot be read', (tester) async {
+      final engine = FakeEngine()..configured();
+      engine.records['hosts'] = {'h1': hostJson('h1', 'nas')};
+      await editHost(tester, engine);
+      final before = engine.records['hosts']!['h1'];
+      engine.failRecordGet = 'database is locked';
+      await tester.enterText(find.byKey(const Key('host-label')), 'storage');
+      await saveHost(tester);
+      expect(find.textContaining('database is locked'), findsOneWidget);
+      expect(engine.records['hosts']!['h1'], before);
+      engine.failRecordGet = null;
+      await saveHost(tester);
+      expect(engine.records['hosts']!['h1'], contains('"label":"storage"'));
+    });
   });
 
   testWidgets('a saved password goes when the host signs in another way, and stays if it cannot be deleted', (
@@ -3902,6 +4091,69 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('editor-text')), findsNothing);
     expect(engine.remoteText['/home/ops/notes.txt'], 'hello\nthere\n', reason: 'the discarded text was not written');
+  });
+
+  testWidgets('the text editor asks before it replaces changes made to the file meanwhile', (tester) async {
+    const path = '/home/ops/notes.txt';
+    final engine = FakeEngine()
+      ..connectedSessionId = 7
+      ..records['hosts'] = {'h1': hostJson('h1', 'web-1')}
+      ..remoteFiles['/home/ops'] = [
+        FileEntry(
+          name: 'notes.txt',
+          isDir: false,
+          isSymlink: false,
+          size: BigInt.from(12),
+          modified: BigInt.zero,
+          permissions: 0x1A4,
+          owner: 'ops',
+          group: 'ops',
+        ),
+      ]
+      ..remoteText[path] = 'one';
+    await tester.pumpWidget(app(engine));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('web-1'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('session-files')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('remote-entry-notes.txt')));
+    await tester.pumpAndSettle();
+    Future<void> save() async {
+      await tester.tap(find.byKey(const Key('editor-save')));
+      await tester.pumpAndSettle();
+    }
+
+    engine.remoteText[path] = 'theirs';
+    await tester.enterText(find.byKey(const Key('editor-text')), 'mine');
+    await tester.pumpAndSettle();
+    await save();
+    expect(find.text('notes.txt changed since you opened it'), findsOneWidget);
+    await tester.tap(find.text('Keep editing'));
+    await tester.pumpAndSettle();
+    expect(engine.remoteText[path], 'theirs');
+    expect(find.text('edited'), findsOneWidget, reason: 'still to be saved');
+
+    await save();
+    await tester.tap(find.byKey(const Key('editor-replace')));
+    await tester.pumpAndSettle();
+    expect(engine.remoteText[path], 'mine');
+
+    // Its own last save is no one else's change.
+    await tester.enterText(find.byKey(const Key('editor-text')), 'mine too');
+    await tester.pumpAndSettle();
+    await save();
+    expect(engine.remoteText[path], 'mine too');
+
+    // A file that can't be read back is asked about too.
+    engine.remoteText.remove(path);
+    await tester.enterText(find.byKey(const Key('editor-text')), 'back again');
+    await tester.pumpAndSettle();
+    await save();
+    expect(find.textContaining("It can't be read any more (not a text file)"), findsOneWidget);
+    await tester.tap(find.byKey(const Key('editor-replace')));
+    await tester.pumpAndSettle();
+    expect(engine.remoteText[path], 'back again');
   });
 
   testWidgets('sessions opened in a narrow window each get a tab when it widens', (tester) async {
