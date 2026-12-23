@@ -42,6 +42,18 @@ class HostEditorScreen extends ConsumerStatefulWidget {
 
   final String? hostId;
 
+  /// The editor on screen, or waiting behind another tab.
+  static _HostEditorScreenState? _open;
+
+  /// For the router, whichever way someone leaves: whether the open editor
+  /// may close. It asks when something on it is not saved. Going to another
+  /// tab does not close it: the form is still there on coming back.
+  static Future<bool> mayClose(BuildContext context) async {
+    final next = GoRouter.of(context).routeInformationProvider.value.uri.path;
+    if (next != '/hosts' && !next.startsWith('/hosts/')) return true;
+    return await _open?._mayClose() ?? true;
+  }
+
   @override
   ConsumerState<HostEditorScreen> createState() => _HostEditorScreenState();
 }
@@ -53,6 +65,7 @@ class _HostEditorScreenState extends ConsumerState<HostEditorScreen> {
   /// What the form described before anything on it changed. Saving compares
   /// with this, to leave alone what the person did not touch.
   late final Host _opened;
+  late final String _filledIn;
   late final TextEditingController _label;
   late final TextEditingController _hostname;
   late final TextEditingController _port;
@@ -124,26 +137,91 @@ class _HostEditorScreenState extends ConsumerState<HostEditorScreen> {
     _favourite = _original.favourite;
     _localOnly = _original.sync == 'local_only';
     _opened = _formHost(_original.auth);
+    _filledIn = _asFilledIn();
+    HostEditorScreen._open = this;
   }
+
+  List<TextEditingController> get _fields => [
+    _label,
+    _hostname,
+    _port,
+    _username,
+    _password,
+    _notes,
+    _tags,
+    _labelText,
+    _keepalive,
+    _startup,
+    _env,
+  ];
 
   @override
   void dispose() {
-    for (final c in [
-      _label,
-      _hostname,
-      _port,
-      _username,
-      _password,
-      _notes,
-      _tags,
-      _labelText,
-      _keepalive,
-      _startup,
-      _env,
-    ]) {
+    if (HostEditorScreen._open == this) HostEditorScreen._open = null;
+    for (final c in _fields) {
       c.dispose();
     }
     super.dispose();
+  }
+
+  /// Everything on the form as it stands, to tell whether it was changed.
+  String _asFilledIn() => jsonEncode([
+    for (final c in _fields) c.text,
+    _auth.name,
+    _identityId,
+    _groupId,
+    _color,
+    _favourite,
+    _sessionLabelId,
+    _jumpHostId,
+    _persistent,
+    _agentForwarding,
+    _localOnly,
+    _forgetSavedPassword,
+    for (final f in _forwards) f.toJson(),
+  ]);
+
+  /// Saved or deleted, or the person said to leave: nothing to ask about.
+  bool _done = false;
+
+  /// The question is on screen.
+  bool _asking = false;
+
+  Future<bool> _mayClose() async {
+    if (_done || !mounted || _asFilledIn() == _filledIn) return true;
+    if (_asking) return false;
+    _asking = true;
+    final discard = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Leave without saving?'),
+        content: const Text('The changes made to this host are lost.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Keep editing')),
+          FilledButton(
+            key: const Key('host-discard'),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Discard'),
+          ),
+        ],
+      ),
+    );
+    _asking = false;
+    return _done = discard == true;
+  }
+
+  Future<void> _leave() async {
+    if (await _mayClose() && mounted) context.go('/hosts');
+  }
+
+  /// What a port forward still needs, or null.
+  static String? _missing(PortForward f) {
+    bool port(int n) => n > 0 && n <= 65535;
+    if (!port(f.bindPort)) return 'a ${f.kind == ForwardKind.remote ? 'server port' : 'port here'} from 1 to 65535';
+    if (f.kind == ForwardKind.dynamic) return null;
+    if (f.targetHost.isEmpty) return 'a host to go to';
+    if (!port(f.targetPort)) return 'a port from 1 to 65535 on ${f.targetHost}';
+    return null;
   }
 
   /// What the selected group passes on to this host.
@@ -178,7 +256,7 @@ class _HostEditorScreenState extends ConsumerState<HostEditorScreen> {
     agentForwarding: _agentForwarding,
     startupCommand: _startup.text.trim().isEmpty ? null : _startup.text.trim(),
     env: _parseEnv(_env.text),
-    portForwards: [for (final f in _forwards) if (f.bindPort > 0) f],
+    portForwards: [..._forwards],
     sync: _localOnly ? 'local_only' : 'vault',
   );
 
@@ -248,6 +326,13 @@ class _HostEditorScreenState extends ConsumerState<HostEditorScreen> {
 
   void _save() {
     if (!(_form.currentState?.validate() ?? false)) return;
+    for (final (i, f) in _forwards.indexed) {
+      if (_missing(f) case final missing?) {
+        final which = _forwards.length == 1 ? 'The port forward' : 'Port forward ${i + 1}';
+        setState(() => _error = '$which needs $missing. Fill it in or remove it.');
+        return;
+      }
+    }
     final engine = ref.read(engineProvider);
     final hosts = ref.read(hostsProvider.notifier);
     // The host as it is now: sync may have changed it while the form was open.
@@ -347,6 +432,7 @@ class _HostEditorScreenState extends ConsumerState<HostEditorScreen> {
         return;
       }
     }
+    _done = true;
     context.go('/hosts');
   }
 
@@ -406,6 +492,7 @@ class _HostEditorScreenState extends ConsumerState<HostEditorScreen> {
     );
     if (ok == true && mounted) {
       ref.read(hostsProvider.notifier).delete(_original.id);
+      _done = true;
       context.go('/hosts');
     }
   }
@@ -452,7 +539,7 @@ class _HostEditorScreenState extends ConsumerState<HostEditorScreen> {
             children: [
               IconButton(
                 tooltip: 'Back',
-                onPressed: () => context.go('/hosts'),
+                onPressed: _leave,
                 icon: const Icon(Icons.arrow_back),
               ),
               const SizedBox(width: 4),

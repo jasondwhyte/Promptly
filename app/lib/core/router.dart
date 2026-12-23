@@ -42,9 +42,14 @@ final routerProvider = Provider<GoRouter>((ref) {
               path: '/hosts',
               builder: (_, _) => const HostsScreen(),
               routes: [
-                GoRoute(path: 'new', builder: (_, _) => const HostEditorScreen()),
+                GoRoute(
+                  path: 'new',
+                  onExit: (context, _) => HostEditorScreen.mayClose(context),
+                  builder: (_, _) => const HostEditorScreen(),
+                ),
                 GoRoute(
                   path: ':id',
+                  onExit: (context, _) => HostEditorScreen.mayClose(context),
                   builder: (_, state) => HostEditorScreen(hostId: state.pathParameters['id']),
                 ),
               ],
