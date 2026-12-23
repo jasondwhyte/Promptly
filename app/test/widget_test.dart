@@ -1087,6 +1087,20 @@ class FakeUpdateService implements UpdateService {
   Future<void> discard(File file) => throw UnimplementedError();
 }
 
+/// Answers for Android's side of the app, which tests don't have, so that a
+/// call to it fails at once instead of waiting forever.
+void withoutAndroid(WidgetTester tester) {
+  const channel = MethodChannel('dev.promptly/clipboard');
+  final messenger = tester.binding.defaultBinaryMessenger;
+  messenger.setMockMethodCallHandler(channel, (_) => throw MissingPluginException());
+  addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+}
+
+class _RekeyFails extends FakeEngine {
+  @override
+  Future<SyncSetupResult> syncRotateKey(String passphrase) async => throw 'the server went away';
+}
+
 Widget app([FakeEngine? engine]) => appWith(engine);
 
 /// Fonts kept in memory: the ones "added" and "installed", and which
@@ -1131,6 +1145,7 @@ Widget appWith(
   Fs? localFs,
   bool onboarded = true,
   PickedTextFile? pickedFile,
+  String? pickFails,
   UpdateService? updates,
   Authenticator? authenticator,
   SaveTextFile? fileSaver,
@@ -1149,7 +1164,8 @@ Widget appWith(
       // Fonts from memory: no data folder, and the system's fonts unread.
       fontLibraryProvider.overrideWithValue(fonts ?? FakeFontLibrary()),
       filePickerProvider.overrideWithValue(
-        ({required String label, required List<String> extensions}) async => pickedFile,
+        ({required String label, required List<String> extensions}) async =>
+            pickFails == null ? pickedFile : throw pickFails,
       ),
       // No save dialog unless a test brings one: nothing is written to disk.
       fileSaverProvider.overrideWithValue(fileSaver),
@@ -2592,6 +2608,29 @@ void main() {
     expect(find.text('REKE-YED0-0000-0000-0000-0000-0000-0002'), findsOneWidget);
   });
 
+  testWidgets('a re-key that fails after leaving the sync screen says so where the person is', (tester) async {
+    final engine = _RekeyFails()
+      ..configured()
+      ..removeDone = Completer<void>();
+    await tester.pumpWidget(app(engine));
+    await tester.pumpAndSettle();
+    await openSync(tester);
+    await tapVisible(tester, find.byTooltip('Remove device'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('sync-remove-rekey')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('sync-rekey-passphrase')), 'a brand new passphrase');
+    await tester.enterText(find.byKey(const Key('sync-rekey-confirm')), 'a brand new passphrase');
+    await tester.tap(find.byKey(const Key('sync-rekey-confirm-button')));
+    await tester.pumpAndSettle();
+    Navigator.of(tester.element(find.byType(SyncScreen))).pop();
+    await tester.pumpAndSettle();
+    engine.removeDone!.complete();
+    await tester.pumpAndSettle();
+    expect(find.byType(SyncScreen), findsNothing);
+    expect(find.textContaining('Could not re-key: the server went away'), findsOneWidget);
+  });
+
   testWidgets('the vault can be re-keyed on its own from the sync screen', (tester) async {
     final engine = FakeEngine()..configured();
     await tester.pumpWidget(app(engine));
@@ -3950,6 +3989,16 @@ void main() {
     await tester.tap(find.byKey(const Key('onboarding-next')));
     await tester.pump();
     expect(find.text('Your data, yours.'), findsOneWidget, reason: 'the page jumps instead of sliding');
+  });
+
+  testWidgets('a file that cannot be read says so', (tester) async {
+    await tester.pumpWidget(appWith(FakeEngine(), pickFails: 'no permission'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('hosts-add')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('add-import-csv')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Could not read the file: no permission'), findsOneWidget);
   });
 
   testWidgets('a CSV file imports the hosts picked in the preview', (tester) async {
