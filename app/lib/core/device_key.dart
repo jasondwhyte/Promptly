@@ -20,7 +20,12 @@ class SecureStorageSlot implements KeySlot {
 
   // The legacy login keychain on macOS: the data protection keychain needs a
   // provisioning profile, which an unsigned build does not have.
+  //
+  // On Android the plugin answers a read that fails by deleting what it
+  // could not read, unless told not to. The key it would delete is the only
+  // one that opens the database, and the next read may well work.
   static const _storage = FlutterSecureStorage(
+    aOptions: AndroidOptions(resetOnError: false),
     mOptions: MacOsOptions(usesDataProtectionKeychain: false),
   );
 
@@ -49,7 +54,8 @@ class DeviceKeyNoStorage extends DeviceKey {
 }
 
 /// The secure storage is there but would not give up the key: denied,
-/// locked or damaged. Secrets are neither read nor written.
+/// locked or damaged. Secrets are neither read nor written. Asking again
+/// can work, so the start-up offers to before going on without.
 class DeviceKeyRefused extends DeviceKey {
   const DeviceKeyRefused();
 }

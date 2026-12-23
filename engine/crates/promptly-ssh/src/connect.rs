@@ -928,7 +928,7 @@ async fn authenticate(
                     remaining_methods, ..
                 } => {
                     if offers(&remaining_methods, MethodKind::KeyboardInteractive) {
-                        keyboard_interactive(handle, &user, prompter, None).await
+                        keyboard_interactive(handle, &user, &where_, prompter, None).await
                     } else if offers(&remaining_methods, MethodKind::Password) {
                         password(handle, &user, &where_, None, prompter).await
                     } else {
@@ -948,14 +948,15 @@ async fn authenticate(
                 // keyboard-interactive instead.
                 let fill = PasswordFill {
                     stored: stored.clone().map(Zeroizing::new),
-                    where_: &where_,
                 };
-                keyboard_interactive(handle, &user, prompter, Some(fill)).await
+                keyboard_interactive(handle, &user, &where_, prompter, Some(fill)).await
             } else {
                 password(handle, &user, &where_, stored.clone(), prompter).await
             }
         }
-        AuthMethod::Interactive => keyboard_interactive(handle, &user, prompter, None).await,
+        AuthMethod::Interactive => {
+            keyboard_interactive(handle, &user, &where_, prompter, None).await
+        }
         AuthMethod::Agent => {
             let (remaining, problem) = match agent_auth(handle, &user, waits).await {
                 Ok(None) => return Ok(()),
@@ -967,7 +968,7 @@ async fn authenticate(
                 Err(e) => return Err(e),
             };
             if offers(&remaining, MethodKind::KeyboardInteractive) {
-                keyboard_interactive(handle, &user, prompter, None).await
+                keyboard_interactive(handle, &user, &where_, prompter, None).await
             } else if offers(&remaining, MethodKind::Password) || remaining.is_empty() {
                 password(handle, &user, &where_, None, prompter).await
             } else {
@@ -1112,17 +1113,15 @@ async fn password(
                 partial_success,
             } => {
                 if partial_success && offers(&remaining_methods, MethodKind::KeyboardInteractive) {
-                    return keyboard_interactive(handle, user, prompter, None).await;
+                    return keyboard_interactive(handle, user, where_, prompter, None).await;
                 }
                 if !offers(&remaining_methods, MethodKind::Password) {
                     if offers(&remaining_methods, MethodKind::KeyboardInteractive) {
                         // The server never looked at the password: it takes
                         // it through keyboard-interactive.
-                        let fill = PasswordFill {
-                            stored: Some(pw),
-                            where_,
-                        };
-                        return keyboard_interactive(handle, user, prompter, Some(fill)).await;
+                        let fill = PasswordFill { stored: Some(pw) };
+                        return keyboard_interactive(handle, user, where_, prompter, Some(fill))
+                            .await;
                     }
                     return Err(auth_failed(
                         "the server does not accept passwords for this user",
@@ -1144,10 +1143,9 @@ async fn password(
 
 /// A password for the first keyboard-interactive question that asks for
 /// one, so a host set to Password works on servers that only ask that way.
-struct PasswordFill<'a> {
+struct PasswordFill {
     /// The saved password; asked for when there is none.
     stored: Option<Zeroizing<String>>,
-    where_: &'a str,
 }
 
 /// One hidden question in the ordinary shape of a password prompt:
@@ -1207,8 +1205,9 @@ fn asks_for_password(prompts: &[russh::client::Prompt]) -> bool {
 async fn keyboard_interactive(
     handle: &mut client::Handle<Handler>,
     user: &str,
+    where_: &str,
     prompter: &Arc<dyn Prompter>,
-    mut fill: Option<PasswordFill<'_>>,
+    mut fill: Option<PasswordFill>,
 ) -> Result<(), ConnectError> {
     let mut response = handle
         .authenticate_keyboard_interactive_start(user.to_string(), None)
@@ -1243,13 +1242,14 @@ async fn keyboard_interactive(
                         Some(p) => p,
                         None => Zeroizing::new(
                             prompter
-                                .ask_secret(format!("Password for {}", fill.where_))
+                                .ask_secret(format!("Password for {where_}"))
                                 .await
                                 .ok_or(ConnectError::Cancelled)?,
                         ),
                     };
                     vec![pw.to_string()]
                 } else {
+                    let (name, instructions) = say_who_asks(where_, &name, &instructions);
                     prompter
                         .ask_keyboard_interactive(
                             name,
@@ -1271,6 +1271,18 @@ async fn keyboard_interactive(
             }
         }
     }
+}
+
+/// The heading and the text over a server's own questions. The heading is
+/// ours and names the server: with a jump host in between, two of them can
+/// ask, and each can call itself what it likes. What the server gave as a
+/// name goes with its instructions.
+fn say_who_asks(where_: &str, name: &str, instructions: &str) -> (String, String) {
+    let theirs: Vec<&str> = [name.trim(), instructions.trim()]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect();
+    (format!("{where_} is asking"), theirs.join("\n"))
 }
 
 async fn load_key(
@@ -2106,6 +2118,49 @@ mod tests {
             }
         });
         port
+    }
+
+    #[test]
+    fn a_servers_questions_come_under_its_own_address() {
+        struct Heard(Mutex<Vec<String>>);
+        impl Prompter for Heard {
+            fn progress(&self, _: ConnectStep) {}
+            fn confirm_host_key(&self, _: HostKeyInfo, _: HostKeyStatus) -> BoxFuture<'_, bool> {
+                Box::pin(async { true })
+            }
+            fn ask_secret(&self, _: String) -> BoxFuture<'_, Option<String>> {
+                Box::pin(async { None })
+            }
+            fn ask_keyboard_interactive(
+                &self,
+                name: String,
+                _: String,
+                _: Vec<KeyboardPrompt>,
+            ) -> BoxFuture<'_, Option<Vec<String>>> {
+                self.0.lock().unwrap().push(name);
+                Box::pin(async { Some(vec!["pw".into(), "123456".into()]) })
+            }
+        }
+        let port = auth_only_server(ServerAuth::PamTwoQuestions);
+        let endpoint = Endpoint::parse(&format!("me@127.0.0.1:{port}")).unwrap();
+        let params = ConnectParams::new(endpoint, AuthMethod::Interactive, TermSize::default());
+        let dir = std::env::temp_dir().join(format!(
+            "promptly-ssh-test-{}-heard-{port}",
+            std::process::id()
+        ));
+        let known = Arc::new(FileKnownHosts::new(vec![], dir.join("known_hosts")));
+        let heard = Arc::new(Heard(Mutex::new(vec![])));
+        let result = crate::runtime().block_on(connect_handle(&params, heard.clone(), known));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(result.is_ok());
+        assert_eq!(*heard.0.lock().unwrap(), ["me@127.0.0.1 is asking"]);
+
+        assert_eq!(
+            say_who_asks("me@jump", "root@target", " Code: \n"),
+            ("me@jump is asking".into(), "root@target\nCode:".into()),
+            "what the server calls itself is not the heading"
+        );
+        assert_eq!(say_who_asks("me@jump", "", "").1, "");
     }
 
     /// Authenticate against `port` and count how often the person was

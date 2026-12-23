@@ -15,6 +15,7 @@ import '../shell/empty_state.dart';
 import '../shell/shell_scaffold.dart';
 import 'device_files.dart';
 import 'fs.dart';
+import 'left_copies.dart';
 
 /// Where the local pane starts; tests point it at a folder of their own.
 final localStartDirProvider = Provider<String?>((_) => null);
@@ -55,11 +56,17 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
 
   /// Downloads to hand on once they finish, by transfer id: the file to
   /// share or open.
-  final Map<int, ({_Then then, String path})> _after = {};
+  final Map<int, HandOn> _after = {};
+
+  /// Takes over copies still running when this screen is left.
+  late final LeftCopies _leftCopies = ref.read(leftCopiesProvider.notifier);
 
   @override
   void initState() {
     super.initState();
+    // Read now: it is first needed when this screen is thrown away, too late
+    // to look anything up.
+    _leftCopies;
     _open();
   }
 
@@ -72,9 +79,21 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
       setState(() => _error = 'The session is not connected. Files need a live connection.');
       return;
     }
+    if (_leftCopies.takeBack(widget.sessionId) case (:final browser, :final after)) {
+      setState(() {
+        _browserId = browser;
+        _remote = RemoteFs(engine, browser);
+        _after.addAll(after);
+      });
+      _watchTransfers();
+      return;
+    }
     try {
       final id = await engine.filesOpen(controller.id);
-      if (!mounted) return;
+      if (!mounted) {
+        engine.filesClose(id);
+        return;
+      }
       setState(() {
         _browserId = id;
         _remote = RemoteFs(engine, id);
@@ -90,9 +109,15 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
     _poll?.cancel();
     final id = _browserId;
     if (id != null) {
-      try {
-        _engine.filesClose(id);
-      } catch (_) {}
+      _leftCopies.leave(
+        session: widget.sessionId,
+        browser: id,
+        seen: {
+          for (final t in _transfers)
+            if (t.finished) t.id,
+        },
+        after: _after,
+      );
     }
     super.dispose();
   }
@@ -117,7 +142,7 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
     for (final t in now) {
       if (!t.finished) continue;
       final next = _after.remove(t.id);
-      if (next != null && !t.cancelled && t.error == null) _handOn(next.then, next.path);
+      if (next != null && !t.cancelled && t.error == null) _handOn(next);
     }
     if (wasRunning && !running) {
       // Something finished: the lists may have changed.
@@ -267,7 +292,7 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
   /// where; a phone fetches it, then offers the share sheet to save or send.
   Future<void> _download(FsEntry e) async {
     final device = ref.read(deviceFilesProvider);
-    if (!device.savesWithDialog) return _downloadThen(e, _Then.share);
+    if (!device.savesWithDialog) return _downloadThen(e, CopyThen.share);
     final String? path;
     try {
       path = await device.saveLocation(e.name);
@@ -281,7 +306,7 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
   }
 
   /// Fetch a server file to this device's cache, then share or open it.
-  Future<void> _downloadThen(FsEntry e, _Then then) async {
+  Future<void> _downloadThen(FsEntry e, CopyThen then) async {
     final String path;
     try {
       path = await ref.read(deviceFilesProvider).scratchPath(e.name);
@@ -297,15 +322,9 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
     _refreshTransfers();
   }
 
-  Future<void> _handOn(_Then then, String path) async {
-    final device = ref.read(deviceFilesProvider);
+  Future<void> _handOn(HandOn next) async {
     try {
-      switch (then) {
-        case _Then.share:
-          await device.share(path, origin: _origin());
-        case _Then.open:
-          await device.open(path, origin: _origin());
-      }
+      await handOn(ref.read(deviceFilesProvider), next, origin: _origin());
     } catch (e) {
       _say(e);
     }
@@ -355,7 +374,7 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
         startDir: null,
         onTransfer: desktop ? (e) => transfer(e, fromRemote: true) : _download,
         onUpload: desktop ? null : _upload,
-        onOpenElsewhere: (e) => _downloadThen(e, _Then.open),
+        onOpenElsewhere: (e) => _downloadThen(e, CopyThen.open),
         onDropped: desktop
             ? (d) {
                 if (!d.remote) transfer(d.entry, fromRemote: false);
@@ -428,9 +447,6 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
     );
   }
 }
-
-/// What to do with a download once it is on this device.
-enum _Then { share, open }
 
 /// One folder listing with its path, toolbar and entry menus.
 class _FsPane extends StatefulWidget {
@@ -784,6 +800,9 @@ class _NameDialogState extends State<_NameDialog> {
       content: TextField(
         key: const Key('files-name'),
         controller: _controller,
+        autocorrect: false,
+        smartDashesType: SmartDashesType.disabled,
+        smartQuotesType: SmartQuotesType.disabled,
         autofocus: true,
         style: monoStyle(context, size: 14),
         onSubmitted: (v) => Navigator.pop(context, v),
@@ -1287,6 +1306,9 @@ class _TextEditorDialogState extends State<TextEditorDialog> {
                           child: TextField(
                             key: const Key('editor-text'),
                             controller: _controller,
+                            autocorrect: false,
+                            smartDashesType: SmartDashesType.disabled,
+                            smartQuotesType: SmartQuotesType.disabled,
                             autofocus: true,
                             maxLines: null,
                             expands: true,

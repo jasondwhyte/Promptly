@@ -6,6 +6,7 @@
 //! when the target exists.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use promptly_vault::{Backend, BackendError, Entry};
 use russh_sftp::client::SftpSession;
@@ -104,6 +105,18 @@ impl SftpBackend {
         root: &str,
     ) -> Result<Self, SftpError> {
         crate::runtime().block_on(Self::connect(params, prompter, known_hosts, root))
+    }
+
+    /// Whether the server still answers on this connection. Takes a few
+    /// seconds at most; not for inside the async runtime.
+    pub fn answers(&self) -> bool {
+        const LIMIT: Duration = Duration::from_secs(5);
+        crate::runtime().block_on(async {
+            matches!(
+                tokio::time::timeout(LIMIT, self.sftp.canonicalize(".")).await,
+                Ok(Ok(_))
+            )
+        })
     }
 
     fn full(&self, path: &str) -> String {
@@ -293,6 +306,115 @@ mod tests {
             },
             TermSize::default(),
         ))
+    }
+
+    /// A server with SFTP that knows no more than where it is. Returns its
+    /// port, and what ends it with every connection to it.
+    fn small_server() -> (u16, tokio::sync::watch::Sender<bool>) {
+        use russh::server::{self, Auth, ChannelOpenHandle, Msg, Session};
+        use russh::{Channel, ChannelId};
+        use russh_sftp::protocol::{File, Name, Version};
+
+        struct Sftp;
+        impl russh_sftp::server::Handler for Sftp {
+            type Error = StatusCode;
+            fn unimplemented(&self) -> StatusCode {
+                StatusCode::OpUnsupported
+            }
+            async fn init(
+                &mut self,
+                _version: u32,
+                _extensions: std::collections::HashMap<String, String>,
+            ) -> Result<Version, StatusCode> {
+                Ok(Version::new())
+            }
+            async fn realpath(&mut self, id: u32, _path: String) -> Result<Name, StatusCode> {
+                Ok(Name {
+                    id,
+                    files: vec![File::dummy("/home/me")],
+                })
+            }
+        }
+
+        #[derive(Default)]
+        struct Login(Option<Channel<Msg>>);
+        impl server::Handler for Login {
+            type Error = russh::Error;
+            async fn auth_none(&mut self, _user: &str) -> Result<Auth, Self::Error> {
+                Ok(Auth::Accept)
+            }
+            async fn channel_open_session(
+                &mut self,
+                channel: Channel<Msg>,
+                reply: ChannelOpenHandle,
+                _session: &mut Session,
+            ) -> Result<(), Self::Error> {
+                self.0 = Some(channel);
+                reply.accept().await;
+                Ok(())
+            }
+            async fn subsystem_request(
+                &mut self,
+                id: ChannelId,
+                _name: &str,
+                session: &mut Session,
+            ) -> Result<(), Self::Error> {
+                session.channel_success(id)?;
+                if let Some(channel) = self.0.take() {
+                    russh_sftp::server::run(channel.into_stream(), Sftp).await;
+                }
+                Ok(())
+            }
+        }
+
+        let key =
+            russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519)
+                .unwrap();
+        let config = Arc::new(server::Config {
+            keys: vec![key],
+            ..Default::default()
+        });
+        let listener = crate::runtime()
+            .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+            .unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (end, ended) = tokio::sync::watch::channel(false);
+        crate::runtime().spawn(async move {
+            while let Ok((tcp, _)) = listener.accept().await {
+                let Ok(session) = server::run_stream(config.clone(), tcp, Login::default()).await
+                else {
+                    continue;
+                };
+                let server = session.handle();
+                let mut ended = ended.clone();
+                tokio::spawn(async move {
+                    let _ = ended.changed().await;
+                    let by = russh::Disconnect::ByApplication;
+                    let _ = server.disconnect(by, "bye".into(), String::new()).await;
+                });
+                tokio::spawn(session);
+            }
+        });
+        (port, end)
+    }
+
+    #[test]
+    fn a_connection_that_dropped_is_known_to_have() {
+        let (port, end) = small_server();
+        let endpoint = Endpoint::parse(&format!("me@127.0.0.1:{port}")).unwrap();
+        let params = ConnectParams::new(endpoint, AuthMethod::Interactive, TermSize::default());
+        let backend = SftpBackend::connect_blocking(
+            &params,
+            Arc::new(QuietPrompter),
+            Arc::new(Trusting(Mutex::new(Vec::new()))),
+            "",
+        )
+        .unwrap();
+        assert!(backend.answers());
+        assert!(backend.answers(), "asking changes nothing");
+        end.send(true).unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!backend.answers());
     }
 
     #[test]

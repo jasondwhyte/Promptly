@@ -1,0 +1,323 @@
+//! An SFTP server in memory, for tests that need what a real one would only
+//! give to root: files that belong to other people. It knows everything by
+//! its full path; the folders things are in are taken to be there.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+use russh_sftp::client::SftpSession;
+use russh_sftp::protocol::{
+    Attrs, Data, File, FileAttributes, Handle, Name, OpenFlags, Status, StatusCode,
+};
+
+use super::RemoteFs;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Kind {
+    File(String),
+    Link(String),
+    Folder,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Node {
+    pub kind: Kind,
+    pub uid: u32,
+    pub gid: u32,
+    /// The low twelve bits.
+    pub mode: u32,
+}
+
+impl Node {
+    fn attributes(&self) -> FileAttributes {
+        let (kind, size) = match &self.kind {
+            Kind::File(text) => (0o100_000, text.len()),
+            Kind::Link(to) => (0o120_000, to.len()),
+            Kind::Folder => (0o040_000, 0),
+        };
+        FileAttributes {
+            size: Some(size as u64),
+            uid: Some(self.uid),
+            gid: Some(self.gid),
+            permissions: Some(kind | self.mode),
+            ..FileAttributes::default()
+        }
+    }
+}
+
+/// The server's disk, and who is logged in to it.
+pub struct Disk {
+    pub nodes: BTreeMap<String, Node>,
+    pub uid: u32,
+    /// The first is the group new files get.
+    pub groups: Vec<u32>,
+    /// Whether asking for a path's real name follows symlinks.
+    pub resolves_links: bool,
+}
+
+#[derive(Clone)]
+pub struct FakeServer(pub Arc<Mutex<Disk>>);
+
+impl FakeServer {
+    pub fn new(uid: u32, groups: &[u32]) -> Self {
+        Self(Arc::new(Mutex::new(Disk {
+            nodes: BTreeMap::new(),
+            uid,
+            groups: groups.to_vec(),
+            resolves_links: true,
+        })))
+    }
+
+    pub fn file(&self, path: &str, text: &str, uid: u32, gid: u32, mode: u32) {
+        let kind = Kind::File(text.into());
+        let node = Node {
+            kind,
+            uid,
+            gid,
+            mode,
+        };
+        self.0.lock().unwrap().nodes.insert(path.into(), node);
+    }
+
+    pub fn link(&self, path: &str, to: &str) {
+        let node = Node {
+            kind: Kind::Link(to.into()),
+            uid: 0,
+            gid: 0,
+            mode: 0o777,
+        };
+        self.0.lock().unwrap().nodes.insert(path.into(), node);
+    }
+
+    pub fn folder(&self, path: &str, uid: u32, gid: u32) {
+        let node = Node {
+            kind: Kind::Folder,
+            uid,
+            gid,
+            mode: 0o755,
+        };
+        self.0.lock().unwrap().nodes.insert(path.into(), node);
+    }
+
+    /// A file's text, owner, group and mode.
+    pub fn at(&self, path: &str) -> (String, u32, u32, u32) {
+        match self.0.lock().unwrap().nodes.get(path) {
+            Some(Node {
+                kind: Kind::File(text),
+                uid,
+                gid,
+                mode,
+            }) => (text.clone(), *uid, *gid, *mode),
+            other => panic!("{path} is {other:?}"),
+        }
+    }
+
+    pub fn paths(&self) -> Vec<String> {
+        self.0.lock().unwrap().nodes.keys().cloned().collect()
+    }
+
+    pub async fn connect(&self) -> RemoteFs {
+        let (ours, theirs) = tokio::io::duplex(1 << 16);
+        russh_sftp::server::run(theirs, self.clone()).await;
+        let sftp = SftpSession::new(ours).await.unwrap();
+        RemoteFs { sftp }
+    }
+}
+
+impl Disk {
+    /// Where a path leads once its symlinks are followed.
+    fn follow(&self, path: &str) -> String {
+        let mut path = path.to_string();
+        while let Some(Node {
+            kind: Kind::Link(to),
+            ..
+        }) = self.nodes.get(&path)
+        {
+            path = to.clone();
+        }
+        path
+    }
+
+    fn node(&self, path: &str) -> Result<&Node, StatusCode> {
+        self.nodes.get(path).ok_or(StatusCode::NoSuchFile)
+    }
+
+    fn may_write(&self, node: &Node) -> bool {
+        let bit = if self.uid == node.uid {
+            0o200
+        } else if self.groups.contains(&node.gid) {
+            0o020
+        } else {
+            0o002
+        };
+        self.uid == 0 || node.mode & bit != 0
+    }
+}
+
+fn ok(id: u32) -> Status {
+    Status {
+        id,
+        status_code: StatusCode::Ok,
+        error_message: "Ok".into(),
+        language_tag: "en-US".into(),
+    }
+}
+
+/// Handles are the paths they were opened with.
+impl russh_sftp::server::Handler for FakeServer {
+    type Error = StatusCode;
+
+    fn unimplemented(&self) -> StatusCode {
+        StatusCode::OpUnsupported
+    }
+
+    async fn open(
+        &mut self,
+        id: u32,
+        filename: String,
+        pflags: OpenFlags,
+        attrs: FileAttributes,
+    ) -> Result<Handle, StatusCode> {
+        let mut disk = self.0.lock().unwrap();
+        if pflags.contains(OpenFlags::EXCLUDE) && disk.nodes.contains_key(&filename) {
+            return Err(StatusCode::Failure);
+        }
+        let path = disk.follow(&filename);
+        match disk.node(&path).cloned() {
+            Ok(node) if pflags.contains(OpenFlags::WRITE) => {
+                if !disk.may_write(&node) {
+                    return Err(StatusCode::PermissionDenied);
+                }
+                if pflags.contains(OpenFlags::TRUNCATE) {
+                    let kind = Kind::File(String::new());
+                    disk.nodes.insert(path.clone(), Node { kind, ..node });
+                }
+            }
+            Ok(_) => {}
+            Err(e) if !pflags.contains(OpenFlags::CREATE) => return Err(e),
+            Err(_) => {
+                let node = Node {
+                    kind: Kind::File(String::new()),
+                    uid: disk.uid,
+                    gid: disk.groups[0],
+                    mode: attrs.permissions.unwrap_or(0o644) & 0o7777,
+                };
+                disk.nodes.insert(path.clone(), node);
+            }
+        }
+        Ok(Handle { id, handle: path })
+    }
+
+    async fn close(&mut self, id: u32, _handle: String) -> Result<Status, StatusCode> {
+        Ok(ok(id))
+    }
+
+    async fn write(
+        &mut self,
+        id: u32,
+        handle: String,
+        offset: u64,
+        data: Vec<u8>,
+    ) -> Result<Status, StatusCode> {
+        let mut disk = self.0.lock().unwrap();
+        let node = disk.nodes.get_mut(&handle).ok_or(StatusCode::NoSuchFile)?;
+        let Kind::File(text) = &mut node.kind else {
+            return Err(StatusCode::Failure);
+        };
+        assert_eq!(offset, text.len() as u64, "written in order");
+        text.push_str(std::str::from_utf8(&data).unwrap());
+        Ok(ok(id))
+    }
+
+    async fn read(
+        &mut self,
+        id: u32,
+        handle: String,
+        offset: u64,
+        len: u32,
+    ) -> Result<Data, StatusCode> {
+        let (text, ..) = self.at(&handle);
+        let rest = text.as_bytes().get(offset as usize..).unwrap_or(&[]);
+        if rest.is_empty() {
+            return Err(StatusCode::Eof);
+        }
+        let data = rest[..rest.len().min(len as usize)].to_vec();
+        Ok(Data { id, data })
+    }
+
+    async fn lstat(&mut self, id: u32, path: String) -> Result<Attrs, StatusCode> {
+        let disk = self.0.lock().unwrap();
+        let attrs = disk.node(&path)?.attributes();
+        Ok(Attrs { id, attrs })
+    }
+
+    async fn stat(&mut self, id: u32, path: String) -> Result<Attrs, StatusCode> {
+        let disk = self.0.lock().unwrap();
+        let attrs = disk.node(&disk.follow(&path))?.attributes();
+        Ok(Attrs { id, attrs })
+    }
+
+    async fn setstat(
+        &mut self,
+        id: u32,
+        path: String,
+        attrs: FileAttributes,
+    ) -> Result<Status, StatusCode> {
+        let mut disk = self.0.lock().unwrap();
+        let path = disk.follow(&path);
+        let mut node = disk.node(&path)?.clone();
+        let root = disk.uid == 0;
+        if !root && disk.uid != node.uid {
+            return Err(StatusCode::PermissionDenied);
+        }
+        if let (Some(uid), Some(gid)) = (attrs.uid, attrs.gid) {
+            if !root && (uid != node.uid || !disk.groups.contains(&gid)) {
+                return Err(StatusCode::PermissionDenied);
+            }
+            (node.uid, node.gid) = (uid, gid);
+            node.mode &= 0o1777;
+        }
+        if let Some(mode) = attrs.permissions {
+            node.mode = mode & 0o7777;
+        }
+        disk.nodes.insert(path, node);
+        Ok(ok(id))
+    }
+
+    async fn remove(&mut self, id: u32, filename: String) -> Result<Status, StatusCode> {
+        let mut disk = self.0.lock().unwrap();
+        if disk.node(&filename)?.kind == Kind::Folder {
+            return Err(StatusCode::Failure);
+        }
+        disk.nodes.remove(&filename);
+        Ok(ok(id))
+    }
+
+    async fn rename(
+        &mut self,
+        id: u32,
+        oldpath: String,
+        newpath: String,
+    ) -> Result<Status, StatusCode> {
+        let mut disk = self.0.lock().unwrap();
+        if disk.nodes.contains_key(&newpath) {
+            return Err(StatusCode::Failure);
+        }
+        let node = disk.nodes.remove(&oldpath).ok_or(StatusCode::NoSuchFile)?;
+        disk.nodes.insert(newpath, node);
+        Ok(ok(id))
+    }
+
+    async fn realpath(&mut self, id: u32, path: String) -> Result<Name, StatusCode> {
+        let disk = self.0.lock().unwrap();
+        let real = if disk.resolves_links {
+            disk.follow(&path)
+        } else {
+            path
+        };
+        Ok(Name {
+            id,
+            files: vec![File::dummy(real)],
+        })
+    }
+}
