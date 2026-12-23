@@ -121,6 +121,34 @@ void main() {
     expect(clipboard, 'not-for-the-shell');
   });
 
+  testWidgets('a sheet over the terminal keeps the menu out of it', (tester) async {
+    clipboard = 'not-for-the-shell';
+    final engine = SelectionEngine()..selection = 'from the terminal';
+    engine.records['hosts'] = {
+      'h1': hostJson('h1', 'web-1').replaceFirst(
+        '"port_forwards":[]',
+        '"port_forwards":[{"kind":"local","bind_host":"","bind_port":8080,"target_host":"db","target_port":5432,"auto":true}]',
+      ),
+    };
+    await start(tester, engine);
+    for (final sheet in ['Port forwards', 'Snippets']) {
+      await tester.tap(find.byTooltip(sheet));
+      await tester.pumpAndSettle();
+      expect(find.byType(BottomSheet), findsOneWidget);
+      // With nothing in the sheet being typed in.
+      primaryFocus?.unfocus();
+      await tester.pumpAndSettle();
+      await chord(tester, LogicalKeyboardKey.keyV);
+      await chord(tester, LogicalKeyboardKey.keyC);
+      expect(engine.pasted, isEmpty, reason: sheet);
+      expect(clipboard, 'not-for-the-shell', reason: sheet);
+      Navigator.of(tester.element(find.byType(BottomSheet))).pop();
+      await tester.pumpAndSettle();
+    }
+    await edit(tester, 'Paste');
+    expect(engine.pasted, ['not-for-the-shell'], reason: 'on screen again');
+  });
+
   testWidgets('Copy in a text field copies its selection, not the terminal\'s', (tester) async {
     clipboard = 'old';
     final engine = SelectionEngine()..selection = 'from the terminal';

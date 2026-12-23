@@ -1,4 +1,4 @@
-import 'package:flutter/widgets.dart' show Axis, Rect;
+import 'package:flutter/widgets.dart' show Axis, GlobalKey, NavigatorState, PopupRoute, Rect, Route;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../sessions/session_manager.dart';
@@ -347,6 +347,20 @@ class WorkspaceNotifier extends Notifier<WorkspaceState> {
 }
 
 final workspaceProvider = NotifierProvider<WorkspaceNotifier, WorkspaceState>(WorkspaceNotifier.new);
+
+/// The Sessions tab's own navigator, under the app's.
+final sessionsNavigatorKey = GlobalKey<NavigatorState>(debugLabel: 'sessions');
+
+/// Whether a dialog, sheet or menu opened on the Sessions tab covers it.
+bool get sessionsCovered {
+  Route<void>? top;
+  // Pops nothing: the first route it is asked about, the top one, will do.
+  sessionsNavigatorKey.currentState?.popUntil((route) {
+    top = route;
+    return true;
+  });
+  return top is PopupRoute;
+}
 
 /// The session in the focused pane of the current tab, if any.
 final focusedSessionProvider = Provider<SessionEntry?>((ref) {

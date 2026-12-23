@@ -71,11 +71,13 @@ class DesktopActions {
   void find() => ref.read(findRequestProvider.notifier).request();
 
   /// The focused session while its terminal can be seen: the Sessions tab
-  /// is showing and no dialog is over it. The menus and shortcuts work on
-  /// every screen, and must not reach into a terminal behind the one shown.
+  /// is showing and no dialog or sheet is over it. The menus and shortcuts
+  /// work on every screen, and must not reach into a terminal behind the
+  /// one shown.
   SessionEntry? get _onScreen {
     final path = GoRouter.of(context).routerDelegate.currentConfiguration.uri.path;
-    final covered = !(ModalRoute.isCurrentOf(context) ?? true);
+    // A sheet opened from the session itself is on the tab's own navigator.
+    final covered = !(ModalRoute.isCurrentOf(context) ?? true) || sessionsCovered;
     return !covered && RegExp(r'^/sessions(/\d+)?$').hasMatch(path) ? focused : null;
   }
 
