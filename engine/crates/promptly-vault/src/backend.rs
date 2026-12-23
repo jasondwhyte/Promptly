@@ -40,12 +40,10 @@ pub trait Backend: Send + Sync {
     fn delete(&self, path: &str) -> Result<(), BackendError>;
 
     /// Put a whole new version of a file in place of the old one. Only the
-    /// manifest is ever replaced, on a key change. Without a way to swap it
-    /// in one step, the old one goes first, so for a moment there is none.
-    fn replace(&self, path: &str, bytes: &[u8]) -> Result<(), BackendError> {
-        self.delete(path)?;
-        self.put_new(path, bytes)
-    }
+    /// manifest is ever replaced, on a key change. Whatever goes wrong, the
+    /// old one or the new one can be read afterwards: with neither, no
+    /// device could sync.
+    fn replace(&self, path: &str, bytes: &[u8]) -> Result<(), BackendError>;
 }
 
 /// A folder on this machine.

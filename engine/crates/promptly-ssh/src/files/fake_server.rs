@@ -2,7 +2,7 @@
 //! give to root: files that belong to other people. It knows everything by
 //! its full path; the folders things are in are taken to be there.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 use russh_sftp::client::SftpSession;
@@ -53,6 +53,12 @@ pub struct Disk {
     pub groups: Vec<u32>,
     /// Whether asking for a path's real name follows symlinks.
     pub resolves_links: bool,
+    /// Whether the disk has no room for anything more.
+    pub full: bool,
+    /// How many more changes get through before the connection is lost.
+    pub changes_left: Option<u32>,
+    /// Folders opened for listing and not listed yet.
+    listing: BTreeSet<String>,
 }
 
 #[derive(Clone)]
@@ -65,6 +71,9 @@ impl FakeServer {
             uid,
             groups: groups.to_vec(),
             resolves_links: true,
+            full: false,
+            changes_left: None,
+            listing: BTreeSet::new(),
         })))
     }
 
@@ -116,10 +125,14 @@ impl FakeServer {
         self.0.lock().unwrap().nodes.keys().cloned().collect()
     }
 
-    pub async fn connect(&self) -> RemoteFs {
+    pub async fn session(&self) -> SftpSession {
         let (ours, theirs) = tokio::io::duplex(1 << 16);
         russh_sftp::server::run(theirs, self.clone()).await;
-        let sftp = SftpSession::new(ours).await.unwrap();
+        SftpSession::new(ours).await.unwrap()
+    }
+
+    pub async fn connect(&self) -> RemoteFs {
+        let sftp = self.session().await;
         RemoteFs { sftp }
     }
 }
@@ -136,6 +149,18 @@ impl Disk {
             path = to.clone();
         }
         path
+    }
+
+    /// Whether a change still gets through.
+    fn change(&mut self) -> Result<(), StatusCode> {
+        match &mut self.changes_left {
+            Some(0) => Err(StatusCode::ConnectionLost),
+            Some(left) => {
+                *left -= 1;
+                Ok(())
+            }
+            None => Ok(()),
+        }
     }
 
     fn node(&self, path: &str) -> Result<&Node, StatusCode> {
@@ -179,6 +204,9 @@ impl russh_sftp::server::Handler for FakeServer {
         attrs: FileAttributes,
     ) -> Result<Handle, StatusCode> {
         let mut disk = self.0.lock().unwrap();
+        if pflags.contains(OpenFlags::WRITE) {
+            disk.change()?;
+        }
         if pflags.contains(OpenFlags::EXCLUDE) && disk.nodes.contains_key(&filename) {
             return Err(StatusCode::Failure);
         }
@@ -220,6 +248,10 @@ impl russh_sftp::server::Handler for FakeServer {
         data: Vec<u8>,
     ) -> Result<Status, StatusCode> {
         let mut disk = self.0.lock().unwrap();
+        disk.change()?;
+        if disk.full {
+            return Err(StatusCode::Failure);
+        }
         let node = disk.nodes.get_mut(&handle).ok_or(StatusCode::NoSuchFile)?;
         let Kind::File(text) = &mut node.kind else {
             return Err(StatusCode::Failure);
@@ -286,6 +318,7 @@ impl russh_sftp::server::Handler for FakeServer {
 
     async fn remove(&mut self, id: u32, filename: String) -> Result<Status, StatusCode> {
         let mut disk = self.0.lock().unwrap();
+        disk.change()?;
         if disk.node(&filename)?.kind == Kind::Folder {
             return Err(StatusCode::Failure);
         }
@@ -300,12 +333,37 @@ impl russh_sftp::server::Handler for FakeServer {
         newpath: String,
     ) -> Result<Status, StatusCode> {
         let mut disk = self.0.lock().unwrap();
+        disk.change()?;
         if disk.nodes.contains_key(&newpath) {
             return Err(StatusCode::Failure);
         }
         let node = disk.nodes.remove(&oldpath).ok_or(StatusCode::NoSuchFile)?;
         disk.nodes.insert(newpath, node);
         Ok(ok(id))
+    }
+
+    async fn opendir(&mut self, id: u32, path: String) -> Result<Handle, StatusCode> {
+        let mut disk = self.0.lock().unwrap();
+        disk.node(&path)?;
+        disk.listing.insert(path.clone());
+        Ok(Handle { id, handle: path })
+    }
+
+    async fn readdir(&mut self, id: u32, handle: String) -> Result<Name, StatusCode> {
+        let mut disk = self.0.lock().unwrap();
+        if !disk.listing.remove(&handle) {
+            return Err(StatusCode::Eof);
+        }
+        let inside = format!("{handle}/");
+        let files = disk
+            .nodes
+            .iter()
+            .filter_map(|(path, node)| {
+                let name = path.strip_prefix(&inside)?;
+                (!name.contains('/')).then(|| File::new(name, node.attributes()))
+            })
+            .collect();
+        Ok(Name { id, files })
     }
 
     async fn realpath(&mut self, id: u32, path: String) -> Result<Name, StatusCode> {

@@ -1316,6 +1316,9 @@ mod tests {
             }
             self.inner.put_new(path, bytes)
         }
+        fn replace(&self, path: &str, bytes: &[u8]) -> Result<(), BackendError> {
+            self.inner.replace(path, bytes)
+        }
         fn delete(&self, path: &str) -> Result<(), BackendError> {
             self.inner.delete(path)
         }
@@ -1369,6 +1372,10 @@ mod tests {
                 }
             }
             self.inner.put_new(path, bytes)
+        }
+        fn replace(&self, path: &str, bytes: &[u8]) -> Result<(), BackendError> {
+            self.check();
+            self.inner.replace(path, bytes)
         }
         fn delete(&self, path: &str) -> Result<(), BackendError> {
             self.check();

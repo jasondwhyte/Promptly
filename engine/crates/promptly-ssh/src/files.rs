@@ -709,7 +709,7 @@ pub fn join(dir: &str, name: &str) -> String {
 }
 
 #[cfg(test)]
-mod fake_server;
+pub(crate) mod fake_server;
 
 #[cfg(test)]
 mod tests {

@@ -1253,6 +1253,9 @@ mod tests {
             }
             self.inner.put_new(path, bytes)
         }
+        fn replace(&self, path: &str, bytes: &[u8]) -> Result<(), promptly_vault::BackendError> {
+            self.inner.replace(path, bytes)
+        }
         fn delete(&self, path: &str) -> Result<(), promptly_vault::BackendError> {
             self.inner.delete(path)
         }
