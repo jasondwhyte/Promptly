@@ -25,7 +25,7 @@ Flutter builds, so there is no separate step to build the engine for the app.
 | Tool | Version | Notes |
 |---|---|---|
 | Rust | stable, 1.85 or newer | via rustup, with `rustfmt` and `clippy` |
-| Flutter | stable, 3.35 or newer | `flutter config --enable-linux-desktop` |
+| Flutter | stable; CI and releases use 3.50.4 | `flutter config --enable-linux-desktop`. Not 3.50.0 to 3.50.2 on Linux: on a HiDPI Wayland screen they draw the window at twice its size |
 | flutter_rust_bridge_codegen | exactly the version in `app/pubspec.yaml` | `cargo install flutter_rust_bridge_codegen --version <v> --locked` |
 | Linux desktop deps | | `clang cmake ninja-build pkg-config libgtk-3-dev libsecret-1-dev liblzma-dev libstdc++-12-dev` |
 

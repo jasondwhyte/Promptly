@@ -69,6 +69,9 @@ class _VariablesDialogState extends State<_VariablesDialog> {
               TextField(
                 key: Key('var-$name'),
                 controller: _fields[name],
+                autocorrect: false,
+                smartDashesType: SmartDashesType.disabled,
+                smartQuotesType: SmartQuotesType.disabled,
                 autofocus: name == widget.names.first,
                 style: monoStyle(context, size: 14),
                 decoration: InputDecoration(

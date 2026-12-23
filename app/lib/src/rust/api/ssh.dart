@@ -246,6 +246,10 @@ class SshEvent {
   /// For `Failed`: one line on what to try.
   final String? errorHint;
 
+  /// For `Failed`: the same connection may work a little later, so a
+  /// dropped session can try again by itself.
+  final bool mayPass;
+
   const SshEvent({
     required this.kind,
     this.step,
@@ -259,6 +263,7 @@ class SshEvent {
     this.error,
     this.errorTitle,
     this.errorHint,
+    required this.mayPass,
   });
 
   @override
@@ -274,7 +279,8 @@ class SshEvent {
       sessionId.hashCode ^
       error.hashCode ^
       errorTitle.hashCode ^
-      errorHint.hashCode;
+      errorHint.hashCode ^
+      mayPass.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -292,7 +298,8 @@ class SshEvent {
           sessionId == other.sessionId &&
           error == other.error &&
           errorTitle == other.errorTitle &&
-          errorHint == other.errorHint;
+          errorHint == other.errorHint &&
+          mayPass == other.mayPass;
 }
 
 enum SshEventKind {
