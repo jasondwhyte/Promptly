@@ -60,6 +60,9 @@ abstract final class LockKeys {
   static const keyUnlock = 'key_unlock';
   static const lockAfter = 'lock_after_minutes';
   static const passcode = 'app_passcode';
+
+  /// Wrong passcodes in a row, and when the last one was typed.
+  static const passcodeMisses = 'app_passcode_misses';
 }
 
 /// How locking is set up on this device.
@@ -218,12 +221,54 @@ class AppLock extends Notifier<LockState> {
     }
   }
 
-  /// For [LockGate]: check a typed passcode against the stored one.
+  /// How long to wait after this many wrong passcodes in a row: not at all
+  /// for the first few, then longer each time, so that trying every
+  /// four-digit one takes months.
+  static Duration delayAfter(int misses) => switch (misses) {
+        < 5 => Duration.zero,
+        5 => const Duration(seconds: 30),
+        6 => const Duration(minutes: 1),
+        7 => const Duration(minutes: 5),
+        _ => const Duration(minutes: 15),
+      };
+
+  /// How long until a passcode is looked at again. Kept over a restart,
+  /// which would otherwise be the way round it.
+  Duration get passcodeWait {
+    final (count, last) = _misses;
+    final since = DateTime.now().difference(last);
+    // A clock that was turned back starts the wait over, no more than that.
+    if (since.isNegative) _misses = (count, DateTime.now());
+    final left = delayAfter(count) - (since.isNegative ? Duration.zero : since);
+    return left.isNegative ? Duration.zero : left;
+  }
+
+  late (int, DateTime) _missesNow = _readMisses(ref.read(engineProvider));
+
+  (int, DateTime) get _misses => _missesNow;
+
+  set _misses((int, DateTime) value) {
+    _missesNow = value;
+    try {
+      ref.read(engineProvider).settingSet(
+            LockKeys.passcodeMisses,
+            jsonEncode({'count': value.$1, 'last': value.$2.millisecondsSinceEpoch}),
+          );
+    } catch (_) {
+      // Still counted for this run.
+    }
+  }
+
+  /// For [LockGate]: check a typed passcode against the stored one. Always
+  /// no while there is a [passcodeWait].
   Future<bool> submitPasscode(String passcode) async {
     final request = state.passcodeRequest;
     final hash = state.settings.passcodeHash;
-    if (request == null || hash == null) return false;
+    if (request == null || hash == null || passcodeWait > Duration.zero) return false;
+    // Counted before it is looked at, so quitting in between doesn't help.
+    _misses = (_misses.$1 + 1, DateTime.now());
     final ok = await ref.read(authenticatorProvider).verifyPasscode(passcode, hash);
+    if (ok) _misses = (0, DateTime.now());
     if (ok && !request.done.isCompleted) request.done.complete(true);
     return ok;
   }
@@ -363,6 +408,13 @@ bool _readBool(Engine engine, String key, bool fallback) {
 int _readInt(Engine engine, String key, int fallback) {
   final v = _read(engine, key);
   return v is int ? v : fallback;
+}
+
+(int, DateTime) _readMisses(Engine engine) {
+  if (_read(engine, LockKeys.passcodeMisses) case {'count': final int count, 'last': final int last}) {
+    return (count, DateTime.fromMillisecondsSinceEpoch(last));
+  }
+  return (0, DateTime.fromMillisecondsSinceEpoch(0));
 }
 
 String? _readString(Engine engine, String key) {
