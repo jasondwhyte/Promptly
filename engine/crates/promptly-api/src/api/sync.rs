@@ -190,7 +190,7 @@ pub fn sync_create_local_folder(
         manifest_keys,
         snapshot_due: false,
     };
-    sync_engine::finish_setup(config, vault.dek(), &vault, true, false)?;
+    sync_engine::enrol_creator(config, &vault);
     Ok(SyncSetupResult {
         vault_id: vault.vault_id().to_string(),
         recovery_code: recovery.as_str().to_string(),
@@ -270,7 +270,7 @@ pub fn sync_create_sftp(
         manifest_keys,
         snapshot_due: false,
     };
-    sync_engine::finish_setup(config, vault.dek(), &vault, true, false)?;
+    sync_engine::enrol_creator(config, &vault);
     Ok(SyncSetupResult {
         vault_id: vault.vault_id().to_string(),
         recovery_code: recovery.as_str().to_string(),

@@ -812,6 +812,46 @@ pub fn finish_setup(
     Ok(())
 }
 
+/// Enrol this device in the vault it has just made. The vault is in its
+/// folder from here on, so the recovery code must reach the person whatever
+/// follows. A setup that stops part way is said on the Sync screen, and the
+/// next sync finishes it: every secret here still goes up, and a snapshot
+/// is owed. Without the vault's key, which this device could not keep, the
+/// Sync screen asks for the passphrase first.
+pub fn enrol_creator(config: VaultConfig, vault: &Vault) {
+    let Err(mut trouble) = finish_setup(config.clone(), vault.dek(), vault, true, false) else {
+        return;
+    };
+    let owe = || -> Result<(), String> {
+        let store = store()?;
+        if dek().ok().as_ref() != Some(vault.dek()) {
+            // Stopped before the markers of a vault it had earlier went.
+            store.reset_sync_state().map_err(|e| e.to_string())?;
+        }
+        for id in secrets().list().map_err(|e| e.to_string())? {
+            if id != DEK_SECRET_ID {
+                note_edited_offline(&store, &id)?;
+            }
+        }
+        let config = VaultConfig {
+            snapshot_due: true,
+            ..config
+        };
+        save_config(&store, &config)
+    };
+    if let Err(e) = owe() {
+        trouble = format!("{trouble} ({e})");
+    }
+    {
+        let mut st = ENGINE.status.lock().unwrap();
+        st.last_error = Some(trouble);
+        st.attention = None;
+    }
+    *ENGINE.failures.lock().unwrap() = 1;
+    ensure_loop();
+    emit();
+}
+
 /// After a pull: the vault's secrets onto disk, then this device's own up.
 /// Those saved while sync was off keep this device's copy and go up, on the
 /// join or, when the join stopped part way, on the next round. On a join,
@@ -1790,6 +1830,55 @@ mod tests {
         }
     }
 
+    /// Run by the test below, since both need the app's own store.
+    fn creating_a_vault_gives_the_recovery_code_though_the_first_sync_fails(
+        folder: &std::path::Path,
+    ) {
+        // A file where the vault keeps its devices: the vault file can be
+        // written, and nothing after it.
+        std::fs::create_dir_all(folder).unwrap();
+        std::fs::write(folder.join("devices"), b"in the way").unwrap();
+        let id = format!("early-{}", uuid::Uuid::new_v4());
+        secrets().put(&id, b"hunter2").unwrap();
+        let made = sync_create_local_folder(
+            folder.to_string_lossy().into_owned(),
+            "first passphrase".into(),
+            "Test box".into(),
+        )
+        .expect("the vault is there, so its code has to be shown");
+        assert!(
+            status().unwrap().last_error.is_some(),
+            "and what went wrong"
+        );
+        assert_eq!(config().unwrap().unwrap().vault_id, made.vault_id);
+
+        // Once the folder works again the next sync finishes the setup.
+        std::fs::remove_file(folder.join("devices")).unwrap();
+        sync_once().unwrap();
+        assert_eq!(status().unwrap().last_error, None);
+        let backend = LocalFolder::new(folder);
+        let code = RecoveryCode::parse(&made.recovery_code).unwrap();
+        let other = DeviceId::generate();
+        let vault = Vault::open_with_recovery(&backend, other.clone(), &code).unwrap();
+        let mut state = promptly_vault::State::new();
+        vault
+            .pull(
+                &mut promptly_vault::SyncState::default(),
+                &mut state,
+                &mut promptly_vault::Clock::new(other),
+            )
+            .unwrap();
+        assert!(
+            state
+                .list(Collection::Secrets)
+                .iter()
+                .any(|(found, _)| **found == *id),
+            "a password saved before goes up too"
+        );
+        secrets().delete(&id).unwrap();
+        disconnect().unwrap();
+    }
+
     /// The one test here that uses the app's store, which lives for the
     /// whole process (in a folder of the tests' own): it walks through
     /// every problem in turn.
@@ -1801,6 +1890,7 @@ mod tests {
         std::env::set_var("PROMPTLY_FAST_KDF", "1");
         let folder = root.join("vault");
         std::fs::create_dir_all(&folder).unwrap();
+        creating_a_vault_gives_the_recovery_code_though_the_first_sync_fails(&root.join("early"));
         let path = folder.to_string_lossy().into_owned();
         let setup =
             sync_create_local_folder(path.clone(), "first passphrase".into(), "Test box".into())
