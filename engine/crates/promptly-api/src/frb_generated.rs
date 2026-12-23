@@ -4124,6 +4124,7 @@ impl SseDecode for crate::api::ssh::SshEvent {
         let mut var_error = <Option<String>>::sse_decode(deserializer);
         let mut var_errorTitle = <Option<String>>::sse_decode(deserializer);
         let mut var_errorHint = <Option<String>>::sse_decode(deserializer);
+        let mut var_mayPass = <bool>::sse_decode(deserializer);
         return crate::api::ssh::SshEvent {
             kind: var_kind,
             step: var_step,
@@ -4137,6 +4138,7 @@ impl SseDecode for crate::api::ssh::SshEvent {
             error: var_error,
             error_title: var_errorTitle,
             error_hint: var_errorHint,
+            may_pass: var_mayPass,
         };
     }
 }
@@ -5216,6 +5218,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::ssh::SshEvent {
             self.error.into_into_dart().into_dart(),
             self.error_title.into_into_dart().into_dart(),
             self.error_hint.into_into_dart().into_dart(),
+            self.may_pass.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -6511,6 +6514,7 @@ impl SseEncode for crate::api::ssh::SshEvent {
         <Option<String>>::sse_encode(self.error, serializer);
         <Option<String>>::sse_encode(self.error_title, serializer);
         <Option<String>>::sse_encode(self.error_hint, serializer);
+        <bool>::sse_encode(self.may_pass, serializer);
     }
 }
 

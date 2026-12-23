@@ -292,6 +292,7 @@ void main() {
     await flow.start();
     expect(engine.requests, isEmpty, reason: 'the key never reached the engine');
     expect(flow.error, contains('stays locked'));
+    expect(flow.mayPass, isFalse, reason: 'a dropped session does not ask again');
 
     // Once the check can be found, it is asked: nothing was taken as passed.
     auth

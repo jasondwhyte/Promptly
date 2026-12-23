@@ -463,8 +463,11 @@ class _TerminalViewState extends State<TerminalView> with TextInputClient, Delta
     _ime?.setEditingState(_imeBase);
   }
 
+  /// Enter, as the input method reports it. Everywhere but on Android the
+  /// line break comes as typed text too, which is what sends it.
   @override
   void performAction(TextInputAction action) {
+    if (defaultTargetPlatform != TargetPlatform.android) return;
     switch (action) {
       case TextInputAction.newline:
       case TextInputAction.done:

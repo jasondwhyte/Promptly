@@ -3953,8 +3953,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   SshEvent dco_decode_ssh_event(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 12)
-      throw Exception('unexpected arr length: expect 12 but see ${arr.length}');
+    if (arr.length != 13)
+      throw Exception('unexpected arr length: expect 13 but see ${arr.length}');
     return SshEvent(
       kind: dco_decode_ssh_event_kind(arr[0]),
       step: dco_decode_opt_box_autoadd_ssh_step(arr[1]),
@@ -3968,6 +3968,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       error: dco_decode_opt_String(arr[9]),
       errorTitle: dco_decode_opt_String(arr[10]),
       errorHint: dco_decode_opt_String(arr[11]),
+      mayPass: dco_decode_bool(arr[12]),
     );
   }
 
@@ -5192,6 +5193,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_error = sse_decode_opt_String(deserializer);
     var var_errorTitle = sse_decode_opt_String(deserializer);
     var var_errorHint = sse_decode_opt_String(deserializer);
+    var var_mayPass = sse_decode_bool(deserializer);
     return SshEvent(
       kind: var_kind,
       step: var_step,
@@ -5205,6 +5207,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       error: var_error,
       errorTitle: var_errorTitle,
       errorHint: var_errorHint,
+      mayPass: var_mayPass,
     );
   }
 
@@ -6446,6 +6449,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_opt_String(self.error, serializer);
     sse_encode_opt_String(self.errorTitle, serializer);
     sse_encode_opt_String(self.errorHint, serializer);
+    sse_encode_bool(self.mayPass, serializer);
   }
 
   @protected
