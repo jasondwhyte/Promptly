@@ -18,6 +18,7 @@ use zeroize::Zeroizing;
 use crate::endpoint::Endpoint;
 use crate::forward::{Connection, ForwardSpec};
 use crate::hostkey::{HostKeyInfo, HostKeyStatus, KnownHosts};
+use crate::link::{CutStream, Cutter, Link};
 use crate::transport::{SshReader, SshTransport};
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -82,7 +83,13 @@ pub struct ConnectParams {
     pub size: TermSize,
     /// How often to ping an idle connection; zero turns pinging off.
     pub keepalive: Duration,
+    /// How long the server gets for the connection and the handshake.
     pub timeout: Duration,
+    /// How long it gets to let the login in, and then to open a session,
+    /// not counting the time someone takes to answer a question here. Long
+    /// by default: a server may hold its answer back until the login is
+    /// approved on a phone.
+    pub login_timeout: Duration,
     /// Connect through this host first (ProxyJump), which may itself have
     /// a jump host.
     pub jump: Option<Box<ConnectParams>>,
@@ -109,6 +116,8 @@ impl ConnectParams {
             size,
             keepalive: Duration::from_secs(30),
             timeout: Duration::from_secs(20),
+            // What OpenSSH's server allows (LoginGraceTime).
+            login_timeout: Duration::from_secs(120),
             jump: None,
             command: None,
             startup_input: None,
@@ -248,6 +257,9 @@ pub enum ConnectError {
     },
     #[error("gave up connecting to {host} after {seconds} seconds")]
     Timeout { host: String, seconds: u64 },
+    /// The connection stood, but the login or what follows it got no answer.
+    #[error("{host} stopped answering during the login; gave up after {seconds} seconds")]
+    LoginTimeout { host: String, seconds: u64 },
     #[error("jump host {host}: {source}")]
     Jump {
         host: String,
@@ -407,7 +419,7 @@ pub async fn connect(
     }
 
     prompter.progress(ConnectStep::OpeningShell);
-    let channel = connection.handle().channel_open_session().await?;
+    let channel = connection.open_session().await?;
     let (read_half, write_half) = channel.split();
     for (name, value) in &params.env {
         let _ = write_half.set_env(false, name.clone(), value.clone()).await;
@@ -448,7 +460,22 @@ pub async fn connect_handle(
 ) -> Result<Connection, ConnectError> {
     let host = params.endpoint.host.clone();
     let port = params.endpoint.port;
-    // Time spent waiting on the person does not count against the timeout.
+    // The jump host first. It has limits of its own.
+    let via = match &params.jump {
+        Some(jump) => {
+            prompter.progress(ConnectStep::JumpHost);
+            let hop_prompter: Arc<dyn Prompter> = Arc::new(HopPrompter(prompter.clone()));
+            let hop = Box::pin(connect_handle(jump, hop_prompter, known_hosts.clone()))
+                .await
+                .map_err(|e| ConnectError::Jump {
+                    host: jump.endpoint.host.clone(),
+                    source: Box::new(e),
+                })?;
+            Some((jump.endpoint.host.clone(), hop))
+        }
+        None => None,
+    };
+    // Time spent waiting on the person does not count against the limits.
     let waits = Arc::new(WaitClock::default());
     let prompter: Arc<dyn Prompter> = Arc::new(Patient {
         inner: prompter,
@@ -467,7 +494,7 @@ pub async fn connect_handle(
     let refused = Arc::new(Mutex::new(None));
     let handler = Handler {
         prompter: prompter.clone(),
-        known_hosts: known_hosts.clone(),
+        known_hosts,
         host: host.clone(),
         port,
         remote_targets: remote_targets.clone(),
@@ -475,14 +502,11 @@ pub async fn connect_handle(
         refused: refused.clone(),
     };
 
-    // A jump chain gets more time: every hop has its own handshake.
-    let timeout = if params.jump.is_some() {
-        params.timeout * 2
-    } else {
-        params.timeout
-    };
-    let opening = open_session(params, config, handler, prompter.clone(), known_hosts);
-    let (mut handle, hops) = match timeout_excluding(&waits, timeout, opening).await {
+    // Giving up at any point from here closes the connection.
+    let cutter = Cutter::default();
+    let unfinished = cutter.cut_unless_kept();
+    let opening = open_transport(params, config, handler, &prompter, via.as_ref(), &cutter);
+    let mut handle = match timeout_excluding(&waits, params.timeout, opening).await {
         Ok(Ok(h)) => h,
         Ok(Err(ConnectError::Ssh(russh::Error::UnknownKey))) => {
             return Err(match *refused.lock().unwrap() {
@@ -501,22 +525,43 @@ pub async fn connect_handle(
             })
         }
         Ok(Err(e)) => return Err(e),
-        Err(_) => {
+        Err(()) => {
             return Err(ConnectError::Timeout {
                 host,
-                seconds: timeout.as_secs(),
+                seconds: params.timeout.as_secs(),
             })
         }
     };
 
     prompter.progress(ConnectStep::Authenticating);
-    authenticate(&mut handle, params, &prompter).await?;
+    let login = authenticate(&mut handle, params, &prompter, &waits);
+    match timeout_excluding(&waits, params.login_timeout, login).await {
+        Ok(done) => done?,
+        Err(()) => {
+            return Err(ConnectError::LoginTimeout {
+                host,
+                seconds: params.login_timeout.as_secs(),
+            })
+        }
+    }
+    unfinished.keep();
+    let link = Link {
+        handle: Arc::new(handle),
+        cutter,
+    };
+    let hops = via.map(|(_, hop)| hop.into_links()).unwrap_or_default();
     let server = format!(
         "{}:{}",
         params.endpoint.host.to_ascii_lowercase(),
         params.endpoint.port
     );
-    Ok(Connection::new(handle, hops, remote_targets, server))
+    Ok(Connection::new(
+        link,
+        hops,
+        remote_targets,
+        server,
+        params.login_timeout,
+    ))
 }
 
 /// The client settings for one hop.
@@ -532,32 +577,25 @@ fn client_config(params: &ConnectParams, preferred: russh::Preferred) -> client:
 
 /// The transport-level part of connecting: a TCP connection, or a tunnel
 /// through the jump host, with the SSH handshake run over it.
-async fn open_session(
+async fn open_transport(
     params: &ConnectParams,
     config: Arc<client::Config>,
     handler: Handler,
-    prompter: Arc<dyn Prompter>,
-    known_hosts: Arc<dyn KnownHosts>,
-) -> Result<(client::Handle<Handler>, Vec<Arc<client::Handle<Handler>>>), ConnectError> {
+    prompter: &Arc<dyn Prompter>,
+    via: Option<&(String, Connection)>,
+    cutter: &Cutter,
+) -> Result<client::Handle<Handler>, ConnectError> {
     let host = params.endpoint.host.clone();
     let port = params.endpoint.port;
 
-    if let Some(jump) = &params.jump {
-        prompter.progress(ConnectStep::JumpHost);
-        let hop_prompter: Arc<dyn Prompter> = Arc::new(HopPrompter(prompter.clone()));
-        let hop = Box::pin(connect_handle(jump, hop_prompter, known_hosts))
-            .await
-            .map_err(|e| ConnectError::Jump {
-                host: jump.endpoint.host.clone(),
-                source: Box::new(e),
-            })?;
+    if let Some((jump_host, hop)) = via {
         prompter.progress(ConnectStep::Connecting);
         let channel = hop
             .handle()
             .channel_open_direct_tcpip(host.clone(), u32::from(port), "127.0.0.1", 0)
             .await
             .map_err(|e| ConnectError::Tunnel {
-                via: jump.endpoint.host.clone(),
+                via: jump_host.clone(),
                 host: host.clone(),
                 port,
                 reason: match e {
@@ -565,8 +603,8 @@ async fn open_session(
                     other => other.to_string(),
                 },
             })?;
-        let handle = client::connect_stream(config, channel.into_stream(), handler).await?;
-        return Ok((handle, hop.into_handles()));
+        let stream = CutStream::new(channel.into_stream(), cutter.clone());
+        return client::connect_stream(config, stream, handler).await;
     }
 
     prompter.progress(ConnectStep::Resolving);
@@ -588,8 +626,8 @@ async fn open_session(
             cause: net_cause(&e),
         })?;
     let _ = stream.set_nodelay(true);
-    let handle = client::connect_stream(config, stream, handler).await?;
-    Ok((handle, Vec::new()))
+    let stream = CutStream::new(stream, cutter.clone());
+    client::connect_stream(config, stream, handler).await
 }
 
 /// How long the connect flow has spent waiting for the person to answer.
@@ -615,6 +653,14 @@ impl WaitClock {
         }
     }
 
+    /// Runs `wait` with its time counted here.
+    async fn during<T>(&self, wait: impl Future<Output = T>) -> T {
+        self.start();
+        let out = wait.await;
+        self.stop();
+        out
+    }
+
     /// The total so far, a wait in progress included, and whether one is.
     fn total(&self) -> (Duration, bool) {
         let w = self.0.lock().unwrap();
@@ -630,12 +676,14 @@ async fn timeout_excluding<T>(
     future: impl Future<Output = T>,
 ) -> Result<T, ()> {
     let start = tokio::time::Instant::now();
+    // Answers to an earlier step's questions give this one no more time.
+    let (before, _) = waits.total();
     tokio::pin!(future);
     loop {
         let (waited, _) = waits.total();
         tokio::select! {
             out = &mut future => return Ok(out),
-            _ = tokio::time::sleep_until(start + timeout + waited) => {
+            _ = tokio::time::sleep_until(start + timeout + (waited - before)) => {
                 let (now_waited, waiting) = waits.total();
                 if !waiting && now_waited == waited {
                     return Err(());
@@ -653,12 +701,7 @@ struct Patient {
 
 impl Patient {
     fn timed<'a, T: 'a>(&'a self, ask: BoxFuture<'a, T>) -> BoxFuture<'a, T> {
-        Box::pin(async move {
-            self.waits.start();
-            let answer = ask.await;
-            self.waits.stop();
-            answer
-        })
+        Box::pin(self.waits.during(ask))
     }
 }
 
@@ -804,6 +847,7 @@ async fn authenticate(
     handle: &mut client::Handle<Handler>,
     params: &ConnectParams,
     prompter: &Arc<dyn Prompter>,
+    waits: &WaitClock,
 ) -> Result<(), ConnectError> {
     let user = params.endpoint.user.clone();
     let where_ = format!("{}@{}", user, params.endpoint.host);
@@ -868,7 +912,7 @@ async fn authenticate(
             keyboard_interactive(handle, &user, &where_, prompter, None).await
         }
         AuthMethod::Agent => {
-            let (remaining, problem) = match agent_auth(handle, &user).await {
+            let (remaining, problem) = match agent_auth(handle, &user, waits).await {
                 Ok(None) => return Ok(()),
                 Ok(Some(remaining)) => (remaining, None),
                 Err(ConnectError::Agent(problem)) => {
@@ -918,6 +962,7 @@ fn offered_list(offered: &[&'static str]) -> String {
 async fn agent_auth(
     handle: &mut client::Handle<Handler>,
     user: &str,
+    waits: &WaitClock,
 ) -> Result<Option<MethodSet>, ConnectError> {
     use russh::keys::agent::client::AgentClient;
     let address = agent_address().ok_or(ConnectError::Agent(AgentProblem::NotRunning))?;
@@ -928,10 +973,16 @@ async fn agent_auth(
             AgentProblem::Unreachable(e.to_string())
         })
     })?;
-    let mut agent = AgentClient::connect(stream);
-    let identities = agent.request_identities().await.map_err(|e| {
-        ConnectError::Agent(AgentProblem::Failed(format!("it did not answer: {e}")))
-    })?;
+    let mut agent = PatientAgent {
+        agent: AgentClient::connect(stream),
+        waits,
+    };
+    let identities = waits
+        .during(agent.agent.request_identities())
+        .await
+        .map_err(|e| {
+            ConnectError::Agent(AgentProblem::Failed(format!("it did not answer: {e}")))
+        })?;
     if identities.is_empty() {
         return Err(ConnectError::Agent(AgentProblem::NoKeys));
     }
@@ -956,6 +1007,31 @@ async fn agent_auth(
         }
     }
     Ok(Some(remaining))
+}
+
+/// An agent may ask the person first (to unlock it, to allow the key, to
+/// touch a security key), so the time it takes counts as theirs.
+struct PatientAgent<'a, S: tokio::io::AsyncRead + tokio::io::AsyncWrite> {
+    agent: keys::agent::client::AgentClient<S>,
+    waits: &'a WaitClock,
+}
+
+impl<S> russh::Signer for PatientAgent<'_, S>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send,
+{
+    type Error = russh::AgentAuthError;
+
+    async fn auth_sign(
+        &mut self,
+        key: &keys::agent::AgentIdentity,
+        hash_alg: Option<keys::HashAlg>,
+        to_sign: Vec<u8>,
+    ) -> Result<Vec<u8>, Self::Error> {
+        self.waits
+            .during(self.agent.auth_sign(key, hash_alg, to_sign))
+            .await
+    }
 }
 
 fn offers(methods: &MethodSet, kind: MethodKind) -> bool {
@@ -1217,8 +1293,13 @@ mod tests {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             };
             assert!(timeout_excluding(&waits, limit, slow_person).await.is_ok());
+            let started = Instant::now();
             let stalled = std::future::pending::<()>();
             assert!(timeout_excluding(&waits, limit, stalled).await.is_err());
+            assert!(
+                started.elapsed() < Duration::from_millis(300),
+                "the earlier answer gives a later step no more time"
+            );
         });
     }
 
@@ -1831,6 +1912,10 @@ mod tests {
     enum ServerAuth {
         /// Without any credentials.
         Open,
+        /// Never: the handshake works, and then nothing is answered.
+        Silent,
+        /// Accepts anyone, and never answers when asked for a session.
+        NoSession,
         /// With the password "pw".
         Password,
         /// Only through keyboard-interactive, as a PAM-only server does:
@@ -1867,7 +1952,8 @@ mod tests {
             type Error = russh::Error;
             async fn auth_none(&mut self, _user: &str) -> Result<Auth, Self::Error> {
                 let methods: &[MethodKind] = match self.mode {
-                    ServerAuth::Open => return Ok(Auth::Accept),
+                    ServerAuth::Open | ServerAuth::NoSession => return Ok(Auth::Accept),
+                    ServerAuth::Silent => std::future::pending().await,
                     ServerAuth::Password => &[MethodKind::Password],
                     ServerAuth::PamPassword
                     | ServerAuth::PamTwoQuestions
@@ -1879,6 +1965,18 @@ mod tests {
                     proceed_with_methods: Some(MethodSet::from(methods)),
                     partial_success: false,
                 })
+            }
+            async fn channel_open_session(
+                &mut self,
+                _channel: Channel<server::Msg>,
+                reply: server::ChannelOpenHandle,
+                _session: &mut server::Session,
+            ) -> Result<(), Self::Error> {
+                if matches!(self.mode, ServerAuth::NoSession) {
+                    std::future::pending::<()>().await;
+                }
+                reply.accept().await;
+                Ok(())
             }
             async fn auth_password(&mut self, _user: &str, pw: &str) -> Result<Auth, Self::Error> {
                 Ok(if pw == "pw" && matches!(self.mode, ServerAuth::Password) {
@@ -2079,6 +2177,67 @@ mod tests {
     }
 
     #[test]
+    fn a_server_that_never_answers_the_login_is_given_up_on() {
+        let (port, hung_up) = crate::testing::relay(auth_only_server(ServerAuth::Silent));
+        let endpoint = Endpoint::parse(&format!("me@127.0.0.1:{port}")).unwrap();
+        let mut params = ConnectParams::new(endpoint, AuthMethod::Interactive, TermSize::default());
+        params.login_timeout = Duration::from_secs(1);
+        let (result, _) = connect_with_params(&params, Arc::new(crate::testing::TrustAny));
+        let Err(ConnectError::LoginTimeout { seconds: 1, .. }) = result else {
+            panic!("{result:?}");
+        };
+        hung_up
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the connection is closed too");
+    }
+
+    #[test]
+    fn a_session_that_never_opens_leaves_no_connection_or_forward_behind() {
+        let (port, hung_up) = crate::testing::relay(auth_only_server(ServerAuth::NoSession));
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let listen = free.local_addr().unwrap().port();
+        drop(free);
+        let endpoint = Endpoint::parse(&format!("me@127.0.0.1:{port}")).unwrap();
+        let mut params = ConnectParams::new(endpoint, AuthMethod::Interactive, TermSize::default());
+        params.forwards = vec![crate::ForwardSpec {
+            kind: crate::ForwardKind::Local,
+            bind_host: String::new(),
+            bind_port: listen,
+            target_host: "127.0.0.1".into(),
+            target_port: port,
+            auto: true,
+        }];
+        // Given up on by the time limit, and by the person before that.
+        for (limit, patience) in [(1, 30), (30, 1)] {
+            params.login_timeout = Duration::from_secs(limit);
+            let connecting = connect(
+                params.clone(),
+                Arc::new(crate::QuietPrompter),
+                Arc::new(crate::testing::TrustAny),
+            );
+            let result = crate::runtime().block_on(async {
+                tokio::time::timeout(Duration::from_secs(patience), connecting).await
+            });
+            match result {
+                Ok(Err(ConnectError::LoginTimeout { .. })) => assert_eq!(limit, 1),
+                Err(_) => assert_eq!(patience, 1),
+                Ok(other) => panic!("{:?}", other.map(|_| ())),
+            }
+            hung_up
+                .recv_timeout(Duration::from_secs(5))
+                .expect("the connection is closed");
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while std::net::TcpListener::bind(("127.0.0.1", listen)).is_err() {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the forward still has its port"
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+    }
+
+    #[test]
     fn a_server_that_needs_no_credentials_is_not_asked_for_any() {
         let port = auth_only_server(ServerAuth::Open);
         for auth in [
@@ -2125,13 +2284,20 @@ mod tests {
     ) -> (Result<(), ConnectError>, Option<HostKeyStatus>) {
         let endpoint = Endpoint::parse(&format!("me@127.0.0.1:{port}")).unwrap();
         let params = ConnectParams::new(endpoint, AuthMethod::Interactive, TermSize::default());
+        connect_with_params(&params, known)
+    }
+
+    fn connect_with_params(
+        params: &ConnectParams,
+        known: Arc<dyn KnownHosts>,
+    ) -> (Result<(), ConnectError>, Option<HostKeyStatus>) {
         let prompter = Arc::new(TestPrompter {
             password: "pw".into(),
             steps: Mutex::new(vec![]),
             host_key_asked: Mutex::new(None),
         });
         let result = crate::runtime()
-            .block_on(connect_handle(&params, prompter.clone(), known))
+            .block_on(connect_handle(params, prompter.clone(), known))
             .map(|_| ());
         let asked = *prompter.host_key_asked.lock().unwrap();
         (result, asked)
