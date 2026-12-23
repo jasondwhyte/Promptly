@@ -50,6 +50,8 @@ impl SshTransport {
         connection: Arc<Connection>,
         mut read_half: russh::ChannelReadHalf,
         write_half: russh::ChannelWriteHalf<Msg>,
+        // What came before the rest of `read_half`.
+        early: Vec<ChannelMsg>,
     ) -> (Self, SshReader) {
         let (data_tx, data_rx) = tmpsc::channel::<Vec<u8>>(QUEUED_PACKETS);
         let (cmd_tx, mut cmd_rx) = tmpsc::unbounded_channel::<Cmd>();
@@ -57,7 +59,13 @@ impl SshTransport {
 
         let exit_for_reader = exit.clone();
         runtime().spawn(async move {
-            while let Some(msg) = read_half.wait().await {
+            let mut early = early.into_iter();
+            loop {
+                let next = match early.next() {
+                    Some(msg) => Some(msg),
+                    None => read_half.wait().await,
+                };
+                let Some(msg) = next else { break };
                 match msg {
                     ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. } => {
                         if data_tx.send(data.to_vec()).await.is_err() {
@@ -266,6 +274,26 @@ mod tests {
                 reply.accept().await;
                 Ok(())
             }
+            async fn pty_request(
+                &mut self,
+                channel: ChannelId,
+                _term: &str,
+                _cols: u32,
+                _rows: u32,
+                _width: u32,
+                _height: u32,
+                _modes: &[(russh::Pty, u32)],
+                session: &mut Session,
+            ) -> Result<(), Self::Error> {
+                session.channel_success(channel)
+            }
+            async fn shell_request(
+                &mut self,
+                channel: ChannelId,
+                session: &mut Session,
+            ) -> Result<(), Self::Error> {
+                session.channel_success(channel)
+            }
             async fn data(
                 &mut self,
                 _channel: ChannelId,
@@ -338,6 +366,37 @@ mod tests {
             std::net::TcpStream::connect(("127.0.0.1", forwarded)).is_err(),
             "the forward stopped listening"
         );
+    }
+
+    #[test]
+    fn a_refused_shell_is_an_error_and_a_refused_terminal_is_not() {
+        use crate::{AuthMethod, ConnectError, ConnectParams, Endpoint};
+
+        let port = crate::testing::picky_server();
+        let connect = |user: &str, command: Option<&str>| {
+            let endpoint = Endpoint::parse(&format!("{user}@127.0.0.1:{port}")).unwrap();
+            let mut params =
+                ConnectParams::new(endpoint, AuthMethod::Interactive, TermSize::default());
+            params.command = command.map(Into::into);
+            runtime().block_on(crate::connect(
+                params,
+                Arc::new(crate::QuietPrompter),
+                Arc::new(crate::testing::TrustAny),
+            ))
+        };
+        assert!(matches!(
+            connect("files", None),
+            Err(ConnectError::ShellRefused { command: false })
+        ));
+        assert!(matches!(
+            connect("me", Some("refused")),
+            Err(ConnectError::ShellRefused { command: true })
+        ));
+
+        let (_transport, mut reader) = connect("me", None).unwrap();
+        let mut buf = [0u8; 16];
+        let n = reader.read(&mut buf).unwrap();
+        assert_eq!(&buf[..n], b"hello");
     }
 
     #[test]
