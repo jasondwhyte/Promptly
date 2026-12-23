@@ -160,6 +160,32 @@ impl FileSecretStore {
         }
     }
 
+    /// Move the secrets in `dir` that were encrypted with a key now lost for
+    /// good to a folder beside it, named `<dir>.unreadable-<time>`. Plain
+    /// ones stay, since they can still be read.
+    pub fn put_aside(dir: &std::path::Path) -> Result<(), SecretError> {
+        let io = |e: std::io::Error| SecretError::Platform(e.to_string());
+        let mut sealed = Vec::new();
+        for id in Self::new(dir.into()).list()? {
+            let bytes = std::fs::read(dir.join(&id)).map_err(io)?;
+            if let Stored::Sealed = stored(&bytes) {
+                sealed.push(id);
+            }
+        }
+        if sealed.is_empty() {
+            return Ok(());
+        }
+        let stamp = time::OffsetDateTime::now_utc().unix_timestamp();
+        let mut aside = dir.as_os_str().to_owned();
+        aside.push(format!(".unreadable-{stamp}"));
+        let aside = Self::new(aside.into());
+        aside.ensure_dir()?;
+        for id in sealed {
+            std::fs::rename(dir.join(&id), aside.dir.join(&id)).map_err(io)?;
+        }
+        Ok(())
+    }
+
     fn aad(key: &str) -> Vec<u8> {
         format!("promptly-secret/{key}").into_bytes()
     }

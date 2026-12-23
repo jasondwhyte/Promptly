@@ -441,6 +441,16 @@ impl FileKnownHosts {
         }
     }
 
+    /// Move Promptly's own file out of the way if it is sealed with a key
+    /// now lost for good. A plain one stays, since it can still be read.
+    pub fn put_aside(write_path: PathBuf) -> io::Result<()> {
+        let files = Self::new(Vec::new(), write_path);
+        match files.own_text()? {
+            Some(_) => Ok(()),
+            None => files.set_aside(),
+        }
+    }
+
     /// Move a file no key here can open out of the way, so a new one can
     /// start. Nothing is deleted.
     fn set_aside(&self) -> io::Result<()> {
