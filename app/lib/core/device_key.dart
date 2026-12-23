@@ -95,9 +95,13 @@ class DeviceKeyRefused extends DeviceKey {
 /// database encrypted with one has lost or hidden it (a dismissed keyring
 /// prompt, another keyring), so that is refused too: a new key, or none,
 /// would set the database aside and the app would start empty.
+///
+/// If starting over stopped halfway, with the old database set aside and no
+/// new one begun, a new key can be made, but going on with none is refused.
 Future<DeviceKey> loadDeviceKey({KeySlot slot = const SecureStorageSlot(), bool? linux, String? dataDir}) async {
   final sealed = dataDir != null && hasEncryptedDatabase(dataDir);
-  final noStorage = (linux ?? Platform.isLinux) && !sealed ? const DeviceKeyNoStorage() : const DeviceKeyRefused();
+  final hadKey = sealed || (dataDir != null && _onlySetAside(dataDir));
+  final noStorage = (linux ?? Platform.isLinux) && !hadKey ? const DeviceKeyNoStorage() : const DeviceKeyRefused();
   String? existing;
   try {
     existing = await slot.read();
@@ -122,7 +126,8 @@ Future<DeviceKey> loadDeviceKey({KeySlot slot = const SecureStorageSlot(), bool?
 ///
 /// The storage first has to keep a key in [trial]. If it doesn't, nothing is
 /// moved or written over and this is refused, on Linux too: someone who had
-/// their data encrypted must not go on without it unasked.
+/// their data encrypted must not go on without it unasked. If the storage
+/// fails only after that, [loadDeviceKey] sees to it.
 Future<DeviceKey> startOverWithNewKey(
   Future<void> Function() putAside, {
   KeySlot slot = const SecureStorageSlot(),
@@ -152,6 +157,19 @@ Future<DeviceKey> _makeKey(KeySlot slot, Future<void> Function(String) write, De
     return noStorage;
   }
   return DeviceKeyReady(key);
+}
+
+/// Whether the only database in [dataDir] is one the engine set aside
+/// because its key is lost.
+bool _onlySetAside(String dataDir) {
+  final dir = Directory(dataDir);
+  final db = File('$dataDir${Platform.pathSeparator}promptly.db');
+  try {
+    if (!dir.existsSync() || (db.existsSync() && db.lengthSync() > 0)) return false;
+    return dir.listSync().any((e) => e.path.split(Platform.pathSeparator).last.startsWith('promptly.db.unreadable-'));
+  } catch (_) {
+    return false;
+  }
 }
 
 /// Whether [dataDir] holds a database encrypted with a device key: one

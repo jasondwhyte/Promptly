@@ -88,6 +88,34 @@ void main() {
     expect((slot.value, slot.writes), ('old', 0));
   });
 
+  test('a storage that fails halfway through starting over never means unencrypted data', () async {
+    final dir = Directory.systemTemp.createTempSync('promptly-key-halfway');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final db = File('${dir.path}/promptly.db');
+    Future<DeviceKey> load(FakeSlot slot) => loadDeviceKey(slot: slot, linux: true, dataDir: dir.path);
+
+    for (final slot in [FakeSlot(writeFails: true), FakeSlot(dropsWrites: true)]) {
+      db.writeAsBytesSync(List.generate(64, (i) => i * 7));
+      final made = await startOverWithNewKey(
+        () async => db.renameSync('${db.path}.unreadable-1'),
+        slot: slot,
+        trial: FakeSlot(),
+      );
+      expect(made, isA<DeviceKeyRefused>());
+      expect(db.existsSync(), isFalse);
+      // Try again, or the next start, with the keyring still failing.
+      expect(await load(slot), isA<DeviceKeyRefused>());
+      expect(await load(FakeSlot(readFails: true)), isA<DeviceKeyRefused>());
+    }
+
+    // It works again: the new key is made, as was asked for.
+    expect(await load(FakeSlot()), isA<DeviceKeyReady>());
+
+    // An old one set aside beside a plain database changes nothing.
+    db.writeAsBytesSync([...utf8.encode('SQLite format 3'), 0, 1, 2, 3]);
+    expect(await load(FakeSlot(readFails: true)), isA<DeviceKeyNoStorage>());
+  });
+
   test('a damaged stored key is refused and never replaced', () async {
     for (final bad in ['not base64!', base64Encode([1, 2, 3])]) {
       for (final linux in [true, false]) {
