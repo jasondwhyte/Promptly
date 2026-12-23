@@ -331,6 +331,23 @@ mod tests {
             b"sums",
             &good
         ));
+
+        // One from the ssh-key crate's own examples, as ssh-keygen writes it.
+        let key =
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILM+rvN+ot98qgEN796jTiQfZfG1KaT0PtFDJ/XFSqti";
+        let signature = "-----BEGIN SSH SIGNATURE-----
+U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgsz6u836i33yqAQ3v3qNOJB9l8b
+UppPQ+0UMn9cVKq2IAAAAHZXhhbXBsZQAAAAAAAAAGc2hhNTEyAAAAUwAAAAtzc2gtZWQy
+NTUxOQAAAEBPEav+tMGNnox4MuzM7rlHyVBajCn8B0kAyiOWwPKprNsG3i6X+voz/WCSik
+/FowYwqhgCABUJSvRX3AERVBUP
+-----END SSH SIGNATURE-----
+";
+        assert!(signed_by_any(
+            &[key.into()],
+            "example",
+            b"testing",
+            signature
+        ));
     }
 
     fn public_of(fixture: &str) -> String {
