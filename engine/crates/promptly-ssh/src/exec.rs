@@ -12,13 +12,64 @@ use crate::hostkey::KnownHosts;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExecOutput {
-    /// Standard output and standard error, in the order they arrived.
+    /// Standard output and standard error, in the order they arrived. Only
+    /// the end of it, under a line that says so, when there was a lot.
     pub output: String,
     /// The command's exit code, when the server reported one.
     pub exit_code: Option<i32>,
     /// The command was still running when `timeout` passed; `output` holds
     /// what it had printed by then.
     pub timed_out: bool,
+}
+
+/// How much of a command's output is kept. A command that prints without
+/// end runs on until its time is up, but must not fill the memory.
+const OUTPUT_KEPT: usize = 1 << 20;
+
+/// The end of what a command printed.
+struct Tail {
+    kept: Vec<u8>,
+    limit: usize,
+    cut: bool,
+}
+
+impl Tail {
+    fn new(limit: usize) -> Self {
+        Self {
+            kept: Vec::new(),
+            limit,
+            cut: false,
+        }
+    }
+
+    fn push(&mut self, data: &[u8]) {
+        self.kept.extend_from_slice(data);
+        // Only once in a while: every time would move all of it for each packet.
+        if self.kept.len() > 2 * self.limit {
+            self.trim();
+        }
+    }
+
+    fn trim(&mut self) {
+        if self.kept.len() > self.limit {
+            self.kept.drain(..self.kept.len() - self.limit);
+            self.cut = true;
+        }
+    }
+
+    fn into_text(mut self) -> String {
+        self.trim();
+        if !self.cut {
+            return String::from_utf8_lossy(&self.kept).into_owned();
+        }
+        // From a whole line on, where there is one.
+        let start = self.kept.iter().position(|b| *b == b'\n').map_or(0, |i| i + 1);
+        format!(
+            "[The start is left out: there was more than {} KB of output.]\n{}",
+            self.limit / 1024,
+            String::from_utf8_lossy(&self.kept[start..])
+        )
+    }
 }
 
 /// Connect, run `command`, and return its output once it ends or
@@ -37,15 +88,21 @@ pub async fn exec(
     }
     channel.exec(true, command.as_bytes().to_vec()).await?;
 
-    let mut output = Vec::new();
+    let mut output = Tail::new(OUTPUT_KEPT);
     let mut exit_code = None;
+    let mut refused = false;
     let collect = async {
         while let Some(msg) = channel.wait().await {
             match msg {
                 ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. } => {
-                    output.extend_from_slice(&data);
+                    output.push(&data);
                 }
                 ChannelMsg::ExitStatus { exit_status } => exit_code = Some(exit_status as i32),
+                // The only thing asked for with an answer was to run it.
+                ChannelMsg::Failure => {
+                    refused = true;
+                    break;
+                }
                 ChannelMsg::Close => break,
                 _ => {}
             }
@@ -54,8 +111,11 @@ pub async fn exec(
     let timed_out = tokio::time::timeout(timeout, collect).await.is_err();
     let _ = channel.close().await;
     connection.disconnect().await;
+    if refused {
+        return Err(ConnectError::ShellRefused { command: true });
+    }
     Ok(ExecOutput {
-        output: String::from_utf8_lossy(&output).into_owned(),
+        output: output.into_text(),
         exit_code,
         timed_out,
     })
@@ -85,6 +145,47 @@ mod tests {
             std::env::temp_dir().join(format!("promptly-exec-test-{}-{label}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         Arc::new(FileKnownHosts::new(vec![], dir.join("known_hosts")))
+    }
+
+    fn run(port: u16, command: &str) -> Result<ExecOutput, ConnectError> {
+        let endpoint = Endpoint::parse(&format!("me@127.0.0.1:{port}")).unwrap();
+        let params = ConnectParams::new(endpoint, AuthMethod::Interactive, TermSize::default());
+        crate::runtime().block_on(exec(
+            &params,
+            Arc::new(QuietPrompter),
+            Arc::new(crate::testing::TrustAny),
+            command,
+            Duration::from_secs(20),
+        ))
+    }
+
+    #[test]
+    fn a_refused_command_is_said_at_once() {
+        let result = run(crate::testing::picky_server(), "refused");
+        assert!(matches!(
+            result,
+            Err(ConnectError::ShellRefused { command: true })
+        ));
+    }
+
+    #[test]
+    fn only_the_end_of_a_lot_of_output_is_kept() {
+        let out = run(crate::testing::picky_server(), "flood").unwrap();
+        assert_eq!((out.exit_code, out.timed_out), (Some(0), false));
+        assert!(out.output.len() <= OUTPUT_KEPT + 100, "{}", out.output.len());
+        let mut lines = out.output.lines();
+        assert_eq!(
+            lines.next(),
+            Some("[The start is left out: there was more than 1024 KB of output.]")
+        );
+        assert_eq!(lines.next().map(str::len), Some("line 0000000000".len()));
+        assert_eq!(lines.last(), Some("line 0000196607"));
+
+        // What fits is left as it is.
+        let mut tail = Tail::new(4);
+        tail.push(b"ab");
+        tail.push(b"cd");
+        assert_eq!(tail.into_text(), "abcd");
     }
 
     #[test]

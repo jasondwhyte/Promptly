@@ -96,6 +96,14 @@ impl ConnectError {
                 "Wrong passphrase for the key",
                 "Try again with the passphrase you set when the key was made.",
             ),
+            ConnectError::ShellRefused { command: false } => says(
+                "The server didn't open a shell",
+                "The login worked, but this account may only be meant for copying files or for port forwards. Ask whoever runs the server.",
+            ),
+            ConnectError::ShellRefused { command: true } => says(
+                "The server didn't run the command",
+                "The login worked, but this account may not run commands of its own. If the host has Persistent session on, try with it off.",
+            ),
             ConnectError::Ssh(e) => ssh(e),
         }
     }
