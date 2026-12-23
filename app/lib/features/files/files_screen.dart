@@ -108,7 +108,17 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
   void dispose() {
     _poll?.cancel();
     final id = _browserId;
-    if (id != null) _leftCopies.leave(session: widget.sessionId, browser: id, after: _after);
+    if (id != null) {
+      _leftCopies.leave(
+        session: widget.sessionId,
+        browser: id,
+        seen: {
+          for (final t in _transfers)
+            if (t.finished) t.id,
+        },
+        after: _after,
+      );
+    }
     super.dispose();
   }
 
