@@ -784,6 +784,9 @@ class _NameDialogState extends State<_NameDialog> {
       content: TextField(
         key: const Key('files-name'),
         controller: _controller,
+        autocorrect: false,
+        smartDashesType: SmartDashesType.disabled,
+        smartQuotesType: SmartQuotesType.disabled,
         autofocus: true,
         style: monoStyle(context, size: 14),
         onSubmitted: (v) => Navigator.pop(context, v),
@@ -1287,6 +1290,9 @@ class _TextEditorDialogState extends State<TextEditorDialog> {
                           child: TextField(
                             key: const Key('editor-text'),
                             controller: _controller,
+                            autocorrect: false,
+                            smartDashesType: SmartDashesType.disabled,
+                            smartQuotesType: SmartQuotesType.disabled,
                             autofocus: true,
                             maxLines: null,
                             expands: true,
