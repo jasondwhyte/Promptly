@@ -136,7 +136,7 @@ puts a folder at `app\build\windows\x64\runner\Release\`. It runs as is
 on a machine with Visual Studio, but a plain Windows lacks the Visual C++
 runtime it links to, so `tools\windows-runtime.ps1 <that folder>` copies
 the runtime DLLs in from Visual Studio's redistributable folder before the
-folder goes anywhere. CI does that on every push and keeps the folder as
+folder goes anywhere. CI does that for every pull request, and on `main`, and keeps the folder as
 the `promptly-windows-x64` artifact. The local shell is PowerShell when it is
 installed, else `cmd`. Data lives under `%APPDATA%` unless
 `PROMPTLY_DATA_DIR` says otherwise. Agent logins and agent forwarding use
@@ -157,7 +157,7 @@ Flutter's Gradle plugin asks for), a JDK 17 or newer, and the Rust targets
 (API 28) is the minimum. A release build signs with the upload key named
 by `app/android/key.properties` when that file exists (make the key once
 with `tools/android-keystore.sh`), else with the debug key, so a build for
-testing always comes out. CI builds both on every push and keeps them as
+testing always comes out. CI builds both for every pull request, and on `main`, and keeps them as
 the `promptly-android` artifact, signed with the debug key; only a release
 gets the upload key (see DISTRIBUTION.md). On a phone the terminal takes
 text from the system keyboard and shows a bar of the keys phones lack

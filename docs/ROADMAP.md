@@ -10,7 +10,7 @@ Goal: an empty app that builds and runs on Linux, with the engine wired in and t
 - Rust workspace with the engine crates as stubs; `promptly-api` exposing a `ping`.
 - Flutter app with the navigation shell, theme tokens, dark and light themes, the five tabs.
 - flutter_rust_bridge codegen and build integration, proven on Linux first. Windows, Android, macOS and iOS build setups follow in that order as each device becomes available for testing.
-- CI: `cargo test`, `cargo clippy`, `cargo audit`, `flutter analyze`, `flutter test`, and a Linux build on every push. Other platform builds are added to CI as they come online.
+- CI: `cargo test`, `cargo clippy`, `cargo audit`, `flutter analyze`, `flutter test`, and a Linux build for every pull request and on `main`. Other platform builds are added to CI as they come online.
 - A one-command dev setup script.
 
 Done when: the app launches on a Linux desktop, shows the tab bar, and a button round-trips a string through Rust.

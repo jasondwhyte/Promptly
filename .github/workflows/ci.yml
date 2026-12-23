@@ -1,8 +1,10 @@
 name: CI
 
+# A branch is checked through its pull request; pushes count only on main, or
+# every commit of a pull request would be checked twice.
 on:
   push:
-    branches: [main, "claude/**"]
+    branches: [main]
   pull_request:
 
 # CI only reads the code, and gets none of the repository's secrets: it runs
