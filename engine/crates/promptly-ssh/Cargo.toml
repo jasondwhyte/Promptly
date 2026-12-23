@@ -30,7 +30,7 @@ russh = { version = "0.66.2", default-features = false, features = [
     "key-encryption",
     "hash-sha1",
 ] }
-russh-sftp = "3"
+russh-sftp = "4"
 promptly-vault = { workspace = true }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "io-util", "net", "time", "macros", "fs"] }
 rand = "0.10"

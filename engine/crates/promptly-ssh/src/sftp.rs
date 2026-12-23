@@ -163,7 +163,6 @@ impl SftpBackend {
     /// time: another device can be doing the same at this moment.
     async fn write_beside(&self, full: &str, bytes: &[u8]) -> Result<String, BackendError> {
         let tmp = beside(full, &format!("tmp-{:016x}", rand::random::<u64>()));
-        // The crate's `write` opens without CREATE; open the file ourselves.
         let mut file = self
             .sftp
             .open_with_flags(
@@ -209,6 +208,12 @@ impl SftpBackend {
             Err(e) if is_status(&e, StatusCode::NoSuchFile) => Ok(None),
             Err(e) => Err(other(e)),
         }
+    }
+
+    /// Whether a file has this content. A rename whose answer was lost may
+    /// have worked, and this tells.
+    async fn holds(&self, full: &str, bytes: &[u8]) -> bool {
+        matches!(self.read(full).await, Ok(Some(now)) if now == bytes)
     }
 
     async fn in_place(&self, full: &str) -> bool {
@@ -352,8 +357,9 @@ impl Backend for SftpBackend {
     }
 
     /// The new file is written whole beside the old one first, so a full
-    /// disk or a lost connection leaves the old one as it was. Most servers
-    /// won't rename over a file, so the old one steps aside for the moment
+    /// disk or a lost connection leaves the old one as it was. OpenSSH has a
+    /// rename that then puts it in place at once. Most other servers won't
+    /// rename over a file, so there the old one steps aside for the moment
     /// that takes. It keeps a name that `get` and `list` know: if this stops
     /// right there, every device goes on with the old file.
     ///
@@ -369,7 +375,11 @@ impl Backend for SftpBackend {
             // Whatever is in place from here on is later than these.
             let mut outdated = self.set_aside(path).await.map_err(other)?;
             let tmp = self.write_beside(&full, bytes).await?;
-            if self.sftp.rename(tmp.clone(), full.clone()).await.is_err() {
+            let mut placed = self.sftp.posix_rename(&tmp, &full).await;
+            if matches!(placed, Ok(false) | Err(SftpFailure::Status(_))) {
+                placed = self.sftp.rename(&tmp, &full).await.map(|()| true);
+            }
+            if let Err(SftpFailure::Status(_)) = placed {
                 // Cleared first, so that no reader takes one of them for the
                 // one set aside now.
                 if self.in_place(&full).await {
@@ -382,12 +392,21 @@ impl Backend for SftpBackend {
                 if let Err(e) = self.sftp.rename(tmp.clone(), full.clone()).await {
                     let back = self.sftp.rename(old.clone(), full.clone()).await;
                     if back.is_err() && self.in_place(&full).await {
-                        self.remove_all(vec![old]).await;
+                        self.remove_all(vec![old.clone()]).await;
                     }
+                    self.remove_all(vec![tmp]).await;
+                    if !self.holds(&full, bytes).await {
+                        return Err(other(format!("replace {full}: {e}")));
+                    }
+                }
+                outdated.push(old);
+            } else if let Err(e) = placed {
+                // No answer, so the new one may be in place already. It must
+                // not step aside as if it were the old one.
+                if !self.holds(&full, bytes).await {
                     self.remove_all(vec![tmp]).await;
                     return Err(other(format!("replace {full}: {e}")));
                 }
-                outdated.push(old);
             }
             self.remove_all(outdated).await;
             Ok(())
@@ -552,8 +571,10 @@ mod tests {
         use crate::files::fake_server::Turns;
         // Every order in which their renames and removals can come, also
         // beside a file left by a change that never finished.
-        for order in 0..1usize << 9 {
+        // On a server that renames over a file, and on one that doesn't.
+        for order in 0..1usize << 10 {
             let server = vault_server();
+            server.0.lock().unwrap().renames_over = order >> 9 == 1;
             if order & 1 == 1 {
                 server.file("/vault/.vault.json.replaced-0", "older", 1000, 1000, 0o644);
             }
@@ -600,6 +621,56 @@ mod tests {
         b.replace("vault.json", b"newest").unwrap();
         assert_eq!(server.paths(), ["/vault", "/vault/vault.json"]);
         assert_eq!(b.get("vault.json").unwrap(), b"newest");
+    }
+
+    #[test]
+    fn a_server_that_renames_over_a_file_is_never_without_one() {
+        for steps in 0..5 {
+            let server = vault_server();
+            {
+                let mut disk = server.0.lock().unwrap();
+                disk.renames_over = true;
+                disk.changes_left = Some(steps);
+            }
+            let result = device(&server).replace("vault.json", b"new");
+            let (now, ..) = server.at("/vault/vault.json");
+            assert_eq!(now, if result.is_ok() { "new" } else { "old" });
+            assert_eq!(result.is_ok(), steps >= 3, "after {steps} steps");
+        }
+    }
+
+    #[test]
+    fn a_vault_file_in_place_counts_and_stays_when_the_answer_is_lost() {
+        // The connection for changes is lost too, at any point after it.
+        for steps in 3..10 {
+            let server = vault_server();
+            {
+                let mut disk = server.0.lock().unwrap();
+                disk.renames_over = true;
+                disk.loses_answer = true;
+                disk.changes_left = Some(steps);
+            }
+            let result = device(&server).replace("vault.json", b"new");
+            assert!(result.is_ok(), "after {steps} steps: {result:?}");
+            assert_eq!(server.at("/vault/vault.json").0, "new");
+            assert_eq!(server.paths(), ["/vault", "/vault/vault.json"]);
+            let history = std::mem::take(&mut server.0.lock().unwrap().history);
+            let there = |paths: &Vec<String>| paths.contains(&"/vault/vault.json".into());
+            assert!(history.iter().all(there), "after {steps}: {history:?}");
+        }
+    }
+
+    #[test]
+    fn a_vault_file_stays_as_it_was_when_the_request_is_lost() {
+        let server = vault_server();
+        {
+            let mut disk = server.0.lock().unwrap();
+            disk.renames_over = true;
+            disk.loses_request = true;
+        }
+        assert!(device(&server).replace("vault.json", b"new").is_err());
+        assert_eq!(server.at("/vault/vault.json").0, "old");
+        assert_eq!(server.paths(), ["/vault", "/vault/vault.json"]);
     }
 
     #[test]

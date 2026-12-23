@@ -2,12 +2,14 @@
 //! give to root: files that belong to other people. It knows everything by
 //! its full path; the folders things are in are taken to be there.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use russh_sftp::client::SftpSession;
+use russh_sftp::extensions::POSIX_RENAME;
 use russh_sftp::protocol::{
-    Attrs, Data, File, FileAttributes, Handle, Name, OpenFlags, Status, StatusCode,
+    Attrs, Data, File, FileAttributes, Handle, Name, OpenFlags, Packet, SftpHandle, Status,
+    StatusCode, Version,
 };
 
 use super::RemoteFs;
@@ -17,6 +19,8 @@ pub enum Kind {
     File(String),
     Link(String),
     Folder,
+    /// Of a running program.
+    Socket,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,6 +40,7 @@ impl Node {
             Kind::File(text) => (0o100_000, text.len()),
             Kind::Link(to) => (0o120_000, to.len()),
             Kind::Folder => (0o040_000, 0),
+            Kind::Socket => (0o140_000, 0),
         };
         FileAttributes {
             size: Some(size as u64),
@@ -59,6 +64,12 @@ pub struct Disk {
     pub resolves_links: bool,
     /// Whether the disk has no room for anything more.
     pub full: bool,
+    /// Whether it has OpenSSH's own rename, which replaces a file.
+    pub renames_over: bool,
+    /// Whether the answer to its next such rename is lost on the way.
+    pub loses_answer: bool,
+    /// Whether the next such rename is lost before it is done.
+    pub loses_request: bool,
     /// How many more changes get through before the connection is lost.
     pub changes_left: Option<u32>,
     /// The paths there were after every rename and removal.
@@ -117,6 +128,9 @@ impl FakeServer {
             groups: groups.to_vec(),
             resolves_links: true,
             full: false,
+            renames_over: false,
+            loses_answer: false,
+            loses_request: false,
             changes_left: None,
             history: Vec::new(),
             listing: BTreeMap::new(),
@@ -252,6 +266,12 @@ impl Disk {
         self.nodes.get(path).ok_or(StatusCode::NoSuchFile)
     }
 
+    fn rename(&mut self, from: &str, to: &str) -> Result<(), StatusCode> {
+        let node = self.nodes.remove(from).ok_or(StatusCode::NoSuchFile)?;
+        self.nodes.insert(to.into(), node);
+        Ok(())
+    }
+
     fn may_write(&self, node: &Node) -> bool {
         let bit = if self.uid == node.uid {
             0o200
@@ -262,6 +282,11 @@ impl Disk {
         };
         self.uid == 0 || node.mode & bit != 0
     }
+}
+
+/// The path a handle was opened with.
+fn opened(handle: &SftpHandle) -> String {
+    String::from_utf8(handle.as_bytes().to_vec()).unwrap()
 }
 
 fn ok(id: u32) -> Status {
@@ -279,6 +304,18 @@ impl russh_sftp::server::Handler for FakeServer {
 
     fn unimplemented(&self) -> StatusCode {
         StatusCode::OpUnsupported
+    }
+
+    async fn init(
+        &mut self,
+        _version: u32,
+        _extensions: HashMap<String, String>,
+    ) -> Result<Version, StatusCode> {
+        let mut version = Version::new();
+        if self.0.lock().unwrap().renames_over {
+            version.extensions.insert(POSIX_RENAME.into(), "1".into());
+        }
+        Ok(version)
     }
 
     async fn open(
@@ -319,17 +356,20 @@ impl russh_sftp::server::Handler for FakeServer {
                 disk.nodes.insert(path.clone(), node);
             }
         }
-        Ok(Handle { id, handle: path })
+        Ok(Handle {
+            id,
+            handle: path.into(),
+        })
     }
 
-    async fn close(&mut self, id: u32, _handle: String) -> Result<Status, StatusCode> {
+    async fn close(&mut self, id: u32, _handle: SftpHandle) -> Result<Status, StatusCode> {
         Ok(ok(id))
     }
 
     async fn write(
         &mut self,
         id: u32,
-        handle: String,
+        handle: SftpHandle,
         offset: u64,
         data: Vec<u8>,
     ) -> Result<Status, StatusCode> {
@@ -338,7 +378,8 @@ impl russh_sftp::server::Handler for FakeServer {
         if disk.full {
             return Err(StatusCode::Failure);
         }
-        let node = disk.nodes.get_mut(&handle).ok_or(StatusCode::NoSuchFile)?;
+        let path = opened(&handle);
+        let node = disk.nodes.get_mut(&path).ok_or(StatusCode::NoSuchFile)?;
         let Kind::File(text) = &mut node.kind else {
             return Err(StatusCode::Failure);
         };
@@ -350,11 +391,11 @@ impl russh_sftp::server::Handler for FakeServer {
     async fn read(
         &mut self,
         id: u32,
-        handle: String,
+        handle: SftpHandle,
         offset: u64,
         len: u32,
     ) -> Result<Data, StatusCode> {
-        let (text, ..) = self.at(&handle);
+        let (text, ..) = self.at(&opened(&handle));
         let rest = text.as_bytes().get(offset as usize..).unwrap_or(&[]);
         if rest.is_empty() {
             return Err(StatusCode::Eof);
@@ -424,12 +465,40 @@ impl russh_sftp::server::Handler for FakeServer {
             if disk.nodes.contains_key(&newpath) {
                 return Err(StatusCode::Failure);
             }
-            let node = disk.nodes.remove(&oldpath).ok_or(StatusCode::NoSuchFile)?;
-            disk.nodes.insert(newpath, node);
-            Ok(())
+            disk.rename(&oldpath, &newpath)
         })
         .await?;
         Ok(ok(id))
+    }
+
+    /// Only the rename that replaces what has the new name.
+    async fn extended(
+        &mut self,
+        id: u32,
+        request: String,
+        data: Vec<u8>,
+    ) -> Result<Packet, StatusCode> {
+        if request != POSIX_RENAME || !self.0.lock().unwrap().renames_over {
+            return Err(StatusCode::OpUnsupported);
+        }
+        // An answer that says nothing, rather than none that takes long.
+        let nothing = Handle {
+            id,
+            handle: String::new().into(),
+        };
+        if std::mem::take(&mut self.0.lock().unwrap().loses_request) {
+            return Ok(nothing.into());
+        }
+        // Two names, each after its length in four bytes.
+        let data = String::from_utf8(data).unwrap();
+        let (len, rest) = data.split_at(4);
+        let len = u32::from_be_bytes(len.as_bytes().try_into().unwrap());
+        let (from, rest) = rest.split_at(len as usize);
+        self.in_turn(|disk| disk.rename(from, &rest[4..])).await?;
+        if std::mem::take(&mut self.0.lock().unwrap().loses_answer) {
+            return Ok(nothing.into());
+        }
+        Ok(ok(id).into())
     }
 
     async fn opendir(&mut self, id: u32, path: String) -> Result<Handle, StatusCode> {
@@ -437,12 +506,18 @@ impl russh_sftp::server::Handler for FakeServer {
         disk.node(&path)?;
         let handle = format!("{path} {}", disk.next_made());
         disk.listing.insert(handle.clone(), path);
-        Ok(Handle { id, handle })
+        Ok(Handle {
+            id,
+            handle: handle.into(),
+        })
     }
 
-    async fn readdir(&mut self, id: u32, handle: String) -> Result<Name, StatusCode> {
+    async fn readdir(&mut self, id: u32, handle: SftpHandle) -> Result<Name, StatusCode> {
         let mut disk = self.0.lock().unwrap();
-        let path = disk.listing.remove(&handle).ok_or(StatusCode::Eof)?;
+        let path = disk
+            .listing
+            .remove(&opened(&handle))
+            .ok_or(StatusCode::Eof)?;
         let inside = format!("{path}/");
         let files = disk
             .nodes

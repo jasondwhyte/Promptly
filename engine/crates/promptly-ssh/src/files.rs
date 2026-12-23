@@ -5,6 +5,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
+use russh_sftp::client::error::Error;
 use russh_sftp::client::SftpSession;
 use russh_sftp::protocol::{FileAttributes, OpenFlags, StatusCode};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -33,8 +34,8 @@ pub struct RemoteFs {
 
 const CHUNK: usize = 64 * 1024;
 
-fn is_status(e: &russh_sftp::client::error::Error, code: StatusCode) -> bool {
-    matches!(e, russh_sftp::client::error::Error::Status(s) if s.status_code == code)
+fn is_status(e: &Error, code: StatusCode) -> bool {
+    matches!(e, Error::Status(s) if s.status_code == code)
 }
 
 impl RemoteFs {
@@ -453,7 +454,15 @@ impl RemoteFs {
                     }
                 }
             }
-            // SFTP's rename will not replace a file, so the old one steps
+            // OpenSSH has a rename that puts it in place at once. When its
+            // answer is lost, the new file may be there already, so it must
+            // not step aside as if it were the old one.
+            match self.sftp.posix_rename(&part, remote).await {
+                Ok(true) => return Ok(()),
+                Ok(false) | Err(Error::Status(_)) => {}
+                Err(e) => return Err(e.into()),
+            }
+            // SFTP's own will not replace a file, so the old one steps
             // aside first and goes once the new one is in its place. The
             // name it steps aside to is this copy's own, and the rename is
             // refused rather than replace anything already there.
@@ -1129,6 +1138,62 @@ mod tests {
             assert_eq!(server.at("/etc/site").0, "new");
         });
         let _ = std::fs::remove_file(local);
+    }
+
+    #[test]
+    fn a_server_that_renames_over_a_file_is_never_without_it() {
+        crate::runtime().block_on(async {
+            for steps in 0..5 {
+                let server = FakeServer::new(1000, &[1000]);
+                server.file("/srv/a", "old", 1000, 1000, 0o640);
+                {
+                    let mut disk = server.0.lock().unwrap();
+                    disk.renames_over = true;
+                    disk.changes_left = Some(steps);
+                }
+                let saved = server.connect().await.write_text("/srv/a", "new").await;
+                let now = if saved.is_ok() { "new" } else { "old" };
+                assert_eq!(server.at("/srv/a"), (now.into(), 1000, 1000, 0o640));
+                assert_eq!(saved.is_ok(), steps >= 3, "after {steps} steps");
+            }
+        });
+    }
+
+    #[test]
+    fn a_new_file_never_steps_aside_when_the_answer_is_lost() {
+        let server = FakeServer::new(1000, &[1000]);
+        server.file("/srv/a", "old", 1000, 1000, 0o640);
+        {
+            let mut disk = server.0.lock().unwrap();
+            disk.renames_over = true;
+            disk.loses_answer = true;
+        }
+        crate::runtime().block_on(async {
+            let fs = server.connect().await;
+            assert!(fs.write_text("/srv/a", "new").await.is_err());
+        });
+        assert_eq!(server.at("/srv/a").0, "new");
+        let history = std::mem::take(&mut server.0.lock().unwrap().history);
+        assert!(
+            history.iter().all(|paths| paths.contains(&"/srv/a".into())),
+            "{history:?}"
+        );
+    }
+
+    #[test]
+    fn a_socket_is_not_a_folder() {
+        let server = FakeServer::new(1000, &[1000]);
+        server.folder("/run/me", 1000, 1000);
+        server.file("/run/me/agent", "", 1000, 1000, 0o600);
+        let mut disk = server.0.lock().unwrap();
+        disk.nodes.get_mut("/run/me/agent").unwrap().kind = Kind::Socket;
+        drop(disk);
+        crate::runtime().block_on(async {
+            let fs = server.connect().await;
+            assert!(!fs.list("/run/me").await.unwrap()[0].is_dir);
+            fs.delete("/run/me/agent").await.unwrap();
+        });
+        assert_eq!(server.paths(), ["/run/me"]);
     }
 
     #[test]
