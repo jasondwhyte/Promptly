@@ -197,6 +197,24 @@ class WorkspaceNotifier extends Notifier<WorkspaceState> {
     newTab(sessionId: sessionId);
   }
 
+  /// Give every session without a pane one, in the focused pane if that is
+  /// empty and else in tabs of their own. The current tab stays. The narrow
+  /// layout shows sessions as a list and opens them without a pane.
+  void takeIn() {
+    final shown = {
+      for (final tab in state.tabs)
+        for (final leaf in tab.leaves) ?leaf.sessionId,
+    };
+    final missing = [
+      for (final e in ref.read(sessionManagerProvider))
+        if (!shown.contains(e.id)) e.id,
+    ];
+    if (missing.isEmpty) return;
+    final focused = state.currentTab?.focused;
+    if (focused != null && focused.sessionId == null) focused.sessionId = missing.removeAt(0);
+    state = state.copyWith(tabs: [...state.tabs, for (final id in missing) _emptyTab(sessionId: id)]);
+  }
+
   /// Put a session in a particular pane, replacing nothing: the pane must
   /// be empty, or the session goes to a new tab.
   void attachSession(int leafId, int sessionId) {
