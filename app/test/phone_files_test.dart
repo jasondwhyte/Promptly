@@ -244,6 +244,28 @@ void main() {
     expect(engine.fileCalls.where((c) => c.startsWith('download')), hasLength(1));
   });
 
+  testWidgets('the save dialog is offered a name that reads as what it is', (tester) async {
+    phone(tester);
+    const name = 'photo\u202Egnp.exe';
+    final engine = FakeEngine();
+    engine.remoteFiles['/home/ops']!.add(
+      FileEntry(
+        name: name,
+        isDir: false,
+        isSymlink: false,
+        size: BigInt.one,
+        modified: BigInt.zero,
+        permissions: 0x1A4,
+        owner: 'ops',
+        group: 'ops',
+      ),
+    );
+    final device = FakeDeviceFiles(savesWithDialog: true);
+    await openFiles(tester, engine, device);
+    await entryAction(tester, name, 'Download to this device');
+    expect(device.calls, ['save as photo_gnp.exe']);
+  });
+
   testWidgets('the phone file browser and its transfers fit at double text size', (tester) async {
     phone(tester);
     final engine = FakeEngine()..finishTransfers = false;

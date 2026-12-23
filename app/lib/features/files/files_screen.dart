@@ -270,7 +270,7 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
     if (!device.savesWithDialog) return _downloadThen(e, _Then.share);
     final String? path;
     try {
-      path = await device.saveLocation(e.name);
+      path = await device.saveLocation(localFileName(e.name));
     } catch (err) {
       _say(err);
       return;
