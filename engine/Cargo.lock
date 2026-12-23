@@ -1904,7 +1904,6 @@ dependencies = [
  "libc",
  "portable-pty",
  "promptly-term",
- "thiserror 2.0.21",
  "tracing",
 ]
 
@@ -1953,7 +1952,6 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
- "thiserror 2.0.21",
  "unicode-width",
 ]
 
@@ -1983,6 +1981,7 @@ dependencies = [
  "argon2",
  "base64 0.23.1",
  "flutter_rust_bridge",
+ "log",
  "promptly-session",
  "promptly-ssh",
  "promptly-store",

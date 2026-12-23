@@ -14,5 +14,4 @@ alacritty_terminal = "0.26.0"
 memchr = "2"
 serde = { workspace = true }
 serde_json = { workspace = true }
-thiserror = { workspace = true }
 unicode-width = "0.2"
