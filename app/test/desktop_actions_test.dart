@@ -1,9 +1,14 @@
+import 'package:flutter/foundation.dart' show debugDefaultTargetPlatformOverride;
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:promptly/core/engine/engine.dart';
 import 'package:promptly/features/sessions/session_body.dart';
+import 'package:promptly/features/sessions/session_manager.dart';
 import 'package:promptly/features/terminal/terminal_view.dart';
+import 'package:promptly/features/workspace/desktop_actions.dart';
 
 import 'widget_test.dart';
 
@@ -287,5 +292,77 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('drawer-snippet-s1')), findsOneWidget);
     expect(find.byType(SessionBody), findsOneWidget);
+  });
+
+  testWidgets('Ctrl+Shift+W closes only a pane that can be seen', (tester) async {
+    final engine = SelectionEngine();
+    await start(tester, engine);
+    await open(tester, 'Settings');
+    await chord(tester, LogicalKeyboardKey.keyW);
+    await tester.pumpAndSettle();
+    expect(find.byType(SessionBody), findsOneWidget, reason: 'shown, not closed');
+
+    await tester.tap(find.byTooltip('Snippets'));
+    await tester.pumpAndSettle();
+    expect(find.byType(BottomSheet), findsOneWidget);
+    await chord(tester, LogicalKeyboardKey.keyW);
+    await tester.pumpAndSettle();
+    expect(find.byType(SessionBody), findsOneWidget, reason: 'under a sheet');
+    Navigator.of(tester.element(find.byType(BottomSheet))).pop();
+    await tester.pumpAndSettle();
+
+    await chord(tester, LogicalKeyboardKey.keyW);
+    await tester.pumpAndSettle();
+    expect(find.byType(SessionBody), findsNothing);
+  });
+
+  testWidgets('quitting asks first while a session is open', (tester) async {
+    var quits = 0;
+    final exitApp = DesktopActions.exitApp;
+    DesktopActions.exitApp = () => quits++;
+    addTearDown(() => DesktopActions.exitApp = exitApp);
+    final engine = SelectionEngine();
+    await start(tester, engine);
+    await chord(tester, LogicalKeyboardKey.keyQ);
+    await chord(tester, LogicalKeyboardKey.keyQ);
+    await tester.pumpAndSettle();
+    expect(find.text('One session is still open. Quitting ends it.'), findsOneWidget, reason: 'asked once');
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(find.byType(SessionBody), findsOneWidget);
+    expect(quits, 0);
+
+    await chord(tester, LogicalKeyboardKey.keyQ);
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(quits, 1);
+    expect(find.byType(SessionBody), findsNothing);
+
+    await chord(tester, LogicalKeyboardKey.keyQ);
+    await tester.pumpAndSettle();
+    expect(quits, 2, reason: 'nothing to ask about');
+  });
+
+  testWidgets('in a narrow window on a Mac the menus are for the session that fills it', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+    final engine = SeveralEngine();
+    await start(tester, engine);
+    await open(tester, 'Hosts');
+    await tester.tap(find.byKey(const Key('host-row-h2')));
+    await tester.pumpAndSettle();
+    // The workspace's focused pane has the second session; the first fills
+    // the narrow window.
+    tester.view.physicalSize = const Size(800, 1400);
+    await tester.pumpAndSettle();
+    final container = ProviderScope.containerOf(tester.element(find.byType(SessionBody)));
+    final [first, second] = container.read(sessionManagerProvider);
+    GoRouter.of(tester.element(find.byType(SessionBody))).go('/sessions/${first.id}');
+    await tester.pumpAndSettle();
+    await chord(tester, LogicalKeyboardKey.keyW);
+    await tester.pumpAndSettle();
+    expect(container.read(sessionManagerProvider), [second]);
+    await tester.pumpWidget(const SizedBox());
+    debugDefaultTargetPlatformOverride = null;
   });
 }

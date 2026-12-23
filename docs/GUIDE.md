@@ -513,7 +513,7 @@ Split the focused pane to see two sessions side by side or one above the other.
 - **Split down:** Ctrl+Shift+E.
 - **Move between panes:** Ctrl+Alt+Arrow keys (Cmd+Option+Arrow keys on a Mac), or click a pane. Alt+Arrow keys on their own go to the program in the terminal, where shells use them to move by a word.
 - **Resize:** drag the divider between panes.
-- **Close a pane:** Ctrl+Shift+W. The tab closes with its last pane.
+- **Close a pane:** Ctrl+Shift+W. The tab closes with its last pane. From another screen, such as Settings, this shows the panes first, so you see what you are about to close.
 
 A new pane starts empty, offering a searchable list of your hosts and a **Local shell** button. Pick a host, or drag one in from the hosts panel.
 
@@ -891,7 +891,7 @@ These shortcuts work on Linux, Windows and macOS. Every other key combination go
 | Ctrl+Shift+E | Split the pane down |
 | Ctrl+Alt+Arrow keys (Cmd+Option on a Mac) | Move to the pane in that direction |
 | Ctrl+Shift+B | Show or hide the hosts panel |
-| Ctrl+Shift+Q | Quit Promptly |
+| Ctrl+Shift+Q | Quit Promptly (it asks first while sessions are open) |
 
 ### Terminal
 
