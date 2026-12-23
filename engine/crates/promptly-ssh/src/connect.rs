@@ -1195,12 +1195,13 @@ mod tests {
     #[test]
     fn time_spent_answering_does_not_count_against_the_timeout() {
         crate::runtime().block_on(async {
-            let limit = Duration::from_millis(100);
+            // Half a second to spare: a busy computer is late with timers.
+            let limit = Duration::from_millis(550);
             let waits = WaitClock::default();
             let slow_person = async {
                 tokio::time::sleep(Duration::from_millis(20)).await;
                 waits.start();
-                tokio::time::sleep(Duration::from_millis(300)).await;
+                tokio::time::sleep(Duration::from_millis(1000)).await;
                 waits.stop();
                 tokio::time::sleep(Duration::from_millis(20)).await;
             };
