@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'core/router.dart';
 import 'core/theme/theme.dart';
+import 'features/files/left_copies.dart';
 import 'features/lock/lock_gate.dart';
 import 'features/sessions/session_manager.dart';
 import 'features/sessions/sessions_in_background.dart';
@@ -51,7 +52,9 @@ class _PromptlyAppState extends ConsumerState<PromptlyApp> with WidgetsBindingOb
           LockGate(
             child: TerminalThemeSync(
               child: SessionsInBackground(
-                child: SyncRefresh(child: UpdateReminder(child: child ?? const SizedBox.shrink())),
+                child: SyncRefresh(
+                  child: UpdateReminder(child: LeftCopiesNotice(child: child ?? const SizedBox.shrink())),
+                ),
               ),
             ),
           ),

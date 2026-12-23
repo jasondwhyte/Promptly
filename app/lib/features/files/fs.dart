@@ -218,6 +218,13 @@ class LocalFs extends Fs {
 
   @override
   Future<void> rename(String from, String to) async {
+    // The system would replace a file of that name without a word. The same
+    // file under both names is a change of capitals, on a disk that takes
+    // them for one.
+    if (await io.FileSystemEntity.type(to, followLinks: false) != io.FileSystemEntityType.notFound &&
+        !await io.FileSystemEntity.identical(from, to)) {
+      throw 'There is already something called ${_segments(to, _root(to)).last} here.';
+    }
     if (await io.FileSystemEntity.isDirectory(from)) {
       await io.Directory(from).rename(to);
     } else {

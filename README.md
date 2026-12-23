@@ -81,7 +81,7 @@ Download the latest version for your system from [GitHub Releases](https://githu
 | Windows | The zip. From the next release there is also an installer (`setup.exe`) that can update Promptly for you. |
 | Mac | The `.dmg`, for Apple silicon and Intel Macs. |
 | Linux | The `.deb` for Debian and Ubuntu, or the tarball for anything else. |
-| Android | The `.apk`. Google Play is on the way. |
+| Android | Nothing yet in the current release. An `.apk` and Google Play are on the way. |
 
 The Windows and Mac builds aren't signed with a paid certificate yet, so the first launch shows a warning you need to click past once. The [installing chapter](https://jasondwhyte.github.io/Promptly/guide/#2-installing-promptly) of the guide walks you through it. An iPhone version needs the App Store and comes later; [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md) explains the plan.
 
