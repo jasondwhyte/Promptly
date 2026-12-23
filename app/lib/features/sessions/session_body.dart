@@ -430,6 +430,9 @@ class _SessionBodyState extends ConsumerState<SessionBody> {
               child: TextField(
                 key: const Key('search-field'),
                 controller: _search,
+                autocorrect: false,
+                smartDashesType: SmartDashesType.disabled,
+                smartQuotesType: SmartQuotesType.disabled,
                 focusNode: _searchFocus,
                 style: monoStyle(context, size: 13),
                 decoration: const InputDecoration(

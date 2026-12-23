@@ -3658,6 +3658,12 @@ void main() {
     final save = find.byKey(const Key('editor-save'));
     expect(tester.widget<FilledButton>(save).enabled, isFalse, reason: 'nothing to save yet');
 
+    final text = tester.widget<TextField>(find.byKey(const Key('editor-text')));
+    expect(
+      (text.autocorrect, text.smartQuotesType, text.smartDashesType),
+      (false, SmartQuotesType.disabled, SmartDashesType.disabled),
+      reason: 'a config file keeps what is typed',
+    );
     await tester.enterText(find.byKey(const Key('editor-text')), 'hello\nthere\n');
     await tester.pumpAndSettle();
     expect(find.text('edited'), findsOneWidget);
