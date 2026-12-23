@@ -299,6 +299,10 @@ pub enum ConnectError {
     KeyNeedsPassphrase,
     #[error("the passphrase for the private key was wrong three times")]
     WrongPassphrase,
+    /// The login worked, but the server would not start a shell, or the
+    /// command asked for in place of one.
+    #[error("the server refused to {}", if *command { "run the command" } else { "open a shell" })]
+    ShellRefused { command: bool },
     #[error("ssh error: {0}")]
     Ssh(#[from] russh::Error),
 }
@@ -420,7 +424,7 @@ pub async fn connect(
 
     prompter.progress(ConnectStep::OpeningShell);
     let channel = connection.open_session().await?;
-    let (read_half, write_half) = channel.split();
+    let (mut read_half, write_half) = channel.split();
     for (name, value) in &params.env {
         let _ = write_half.set_env(false, name.clone(), value.clone()).await;
     }
@@ -445,9 +449,51 @@ pub async fn connect(
     if let Some(input) = &params.startup_input {
         write_half.data(input.as_bytes()).await?;
     }
+    let mut early = Vec::new();
+    // A server that never says is given the benefit of the doubt.
+    if let Ok(true) =
+        tokio::time::timeout(SHELL_ANSWER, shell_refused(&mut read_half, &mut early)).await
+    {
+        connection.disconnect().await;
+        return Err(ConnectError::ShellRefused {
+            command: params.command.is_some(),
+        });
+    }
     prompter.progress(ConnectStep::Connected);
 
-    Ok(SshTransport::start(connection, read_half, write_half))
+    Ok(SshTransport::start(
+        connection, read_half, write_half, early,
+    ))
+}
+
+/// How long to wait for a server to say whether it opened the shell.
+const SHELL_ANSWER: Duration = Duration::from_secs(5);
+
+/// Whether the server refused the shell. Answers come in the order asked:
+/// first the one about the terminal (a server that has none to give may
+/// still open a shell), then this one. What else arrives by then goes to
+/// `early`; output or an end means the shell did start.
+async fn shell_refused(
+    read_half: &mut russh::ChannelReadHalf,
+    early: &mut Vec<russh::ChannelMsg>,
+) -> bool {
+    use russh::ChannelMsg;
+    let mut terminal_answered = false;
+    while let Some(msg) = read_half.wait().await {
+        match msg {
+            ChannelMsg::Success | ChannelMsg::Failure if !terminal_answered => {
+                terminal_answered = true;
+            }
+            ChannelMsg::Success => return false,
+            ChannelMsg::Failure => return true,
+            ChannelMsg::Data { .. } | ChannelMsg::ExtendedData { .. } | ChannelMsg::Close => {
+                early.push(msg);
+                return false;
+            }
+            other => early.push(other),
+        }
+    }
+    false
 }
 
 /// Resolve, connect, verify the host key and authenticate: everything up to
