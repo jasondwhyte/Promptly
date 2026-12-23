@@ -63,7 +63,11 @@ impl Tail {
             return String::from_utf8_lossy(&self.kept).into_owned();
         }
         // From a whole line on, where there is one.
-        let start = self.kept.iter().position(|b| *b == b'\n').map_or(0, |i| i + 1);
+        let start = self
+            .kept
+            .iter()
+            .position(|b| *b == b'\n')
+            .map_or(0, |i| i + 1);
         format!(
             "[The start is left out: there was more than {} KB of output.]\n{}",
             self.limit / 1024,
@@ -172,7 +176,11 @@ mod tests {
     fn only_the_end_of_a_lot_of_output_is_kept() {
         let out = run(crate::testing::picky_server(), "flood").unwrap();
         assert_eq!((out.exit_code, out.timed_out), (Some(0), false));
-        assert!(out.output.len() <= OUTPUT_KEPT + 100, "{}", out.output.len());
+        assert!(
+            out.output.len() <= OUTPUT_KEPT + 100,
+            "{}",
+            out.output.len()
+        );
         let mut lines = out.output.lines();
         assert_eq!(
             lines.next(),
