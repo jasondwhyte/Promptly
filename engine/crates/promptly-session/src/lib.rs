@@ -9,7 +9,7 @@ pub mod local;
 
 use std::io::{self, Read};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -262,7 +262,41 @@ impl Session {
 /// large file) into a few hundred frames a second at most.
 const MIN_FRAME_GAP: Duration = Duration::from_millis(6);
 
+/// How long output is worked through before others get a turn with the
+/// emulator, and how long that turn is. The viewer resizes, scrolls and
+/// selects on its main thread, so waiting for this stalls the whole app.
+const WORK_TIME: Duration = Duration::from_millis(8);
+const TURN: Duration = Duration::from_micros(500);
+
 type Emit = Arc<dyn Fn(SessionEvent) + Send + Sync>;
+
+/// Work through all the output `emu` has, in short stretches, and act on
+/// what it asks for. Gives the emulator back still locked, and whether the
+/// terminal was asked to exit; `None` when the session got a new connection
+/// in between, and what is left is not for this screen.
+fn work_through<'a>(
+    session: &'a Session,
+    mut emu: MutexGuard<'a, Emulator>,
+    generation: u64,
+    emit: &Emit,
+) -> Option<(MutexGuard<'a, Emulator>, bool)> {
+    let mut exit = false;
+    loop {
+        let progress = emu.work(WORK_TIME);
+        exit |= deliver(session, progress.events, emit);
+        if !progress.more {
+            return Some((emu, exit));
+        }
+        // Unlocking alone gives a waiting thread no time to wake up before
+        // this one has the lock again.
+        drop(emu);
+        thread::sleep(TURN);
+        emu = session.emulator.lock().unwrap();
+        if session.generation.load(Ordering::SeqCst) != generation {
+            return None;
+        }
+    }
+}
 
 /// Act on what the program asked for: replies go back to it, clipboard
 /// writes to the viewer. True when it asked the terminal to exit.
@@ -303,8 +337,10 @@ fn watch_sync(session: Arc<Session>, generation: u64, emit: Emit, armed: Arc<Ato
                 thread::sleep(deadline - now);
                 continue;
             }
-            if let Some(events) = emu.end_stalled_sync(now) {
-                let exit = deliver(&session, events, &emit);
+            if emu.end_stalled_sync(now) {
+                let Some((mut emu, exit)) = work_through(&session, emu, generation, &emit) else {
+                    continue;
+                };
                 emit(SessionEvent::Frame(emu.frame()));
                 if exit {
                     // The read loop sees the end and reports it.
@@ -360,8 +396,10 @@ pub fn pump(
                     // Late output from the old connection: not for this screen.
                     return;
                 }
-                let events = emu.feed(&buf[..n]);
-                let exit = deliver(&session, events, &emit);
+                emu.push(&buf[..n]);
+                let Some((mut emu, exit)) = work_through(&session, emu, generation, &emit) else {
+                    return;
+                };
                 emit(SessionEvent::Frame(emu.frame()));
                 if exit {
                     // Still ours while the emulator is locked.
@@ -389,8 +427,11 @@ pub fn pump(
             }
             // An update the program left open will never be finished, so
             // its last output is shown before the end is announced.
-            if let Some(events) = emu.end_sync() {
-                deliver(&session, events, &emit);
+            if emu.end_sync() {
+                match work_through(&session, emu, generation, &emit) {
+                    Some((locked, _)) => emu = locked,
+                    None => return,
+                }
                 emit(SessionEvent::Frame(emu.frame()));
             }
             let mut transport = session.transport.lock().unwrap();
@@ -740,6 +781,46 @@ mod tests {
         assert!(waited < Duration::from_secs(1), "but not for long");
         assert!(session.screen_text().starts_with("drawn"));
         drop(input);
+    }
+
+    #[test]
+    fn costly_output_leaves_the_viewer_its_turn() {
+        let flood = b"x\x1b[65535b".repeat(1500);
+        let held = [&b"\x1b[?2026h"[..], &flood, &flood, b"\x1b[?2026l"].concat();
+        for output in [flood, held] {
+            let session = Arc::new(Session::with_scrollback(
+                SessionKind::Ssh { host: "t".into() },
+                TermSize::new(200, 60),
+                Palette::promptly_dark(),
+                Box::new(Nowhere),
+                1000,
+            ));
+            let (input, feed) = mpsc::channel();
+            let (tx, rx) = mpsc::channel();
+            let _h = pump(session.clone(), Box::new(Feed(feed)), move |e| {
+                let _ = tx.send(e);
+            });
+            for part in output.chunks(16 * 1024) {
+                input.send(part.to_vec()).unwrap();
+            }
+            input.send(b"\x1b[2J\x1b[Hdone".to_vec()).unwrap();
+            drop(input);
+            // Meanwhile the viewer scrolls about, as if by hand.
+            let mut longest = Duration::ZERO;
+            while session.exited().is_none() {
+                let started = Instant::now();
+                session.scroll(1, |_| {});
+                longest = longest.max(started.elapsed());
+                thread::sleep(Duration::from_millis(1));
+            }
+            // Generous, for a slow machine and a build without optimising.
+            assert!(longest < Duration::from_millis(400), "{longest:?}");
+            session.scroll_to_bottom(|_| {});
+            assert!(session.screen_text().starts_with("done"));
+            assert!(rx
+                .try_iter()
+                .any(|e| matches!(e, SessionEvent::Exited { .. })));
+        }
     }
 
     /// A reader that hands over what it is given, then fails.
