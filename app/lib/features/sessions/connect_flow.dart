@@ -50,6 +50,10 @@ class ConnectFlow extends ChangeNotifier {
   String? error;
   String? errorTitle;
   String? errorHint;
+
+  /// Whether the same connection may work a little later. Not once the
+  /// person or the server has said no.
+  bool mayPass = true;
   bool cancelled = false;
 
   bool get finished => sessionId != null || error != null || cancelled;
@@ -71,6 +75,7 @@ class ConnectFlow extends ChangeNotifier {
       if (cancelled || _disposed) return;
       if (!ok) {
         error = 'Your SSH key stays locked, so Promptly did not connect. Try again to unlock it.';
+        mayPass = false;
         notifyListeners();
         return;
       }
@@ -116,6 +121,7 @@ class ConnectFlow extends ChangeNotifier {
         error = e.error ?? 'The connection failed.';
         errorTitle = e.errorTitle;
         errorHint = e.errorHint;
+        mayPass = e.mayPass;
     }
     notifyListeners();
   }

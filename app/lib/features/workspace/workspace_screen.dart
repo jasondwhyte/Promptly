@@ -31,7 +31,9 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
   @override
   void initState() {
     super.initState();
-    _show();
+    // This layout has just come on screen, such as when the window was
+    // widened or a tablet turned.
+    _show(first: true);
   }
 
   @override
@@ -40,11 +42,14 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
     if (old.showSessionId != widget.showSessionId) _show();
   }
 
-  void _show() {
+  void _show({bool first = false}) {
     final id = widget.showSessionId;
-    if (id == null) return;
+    if (id == null && !first) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) ref.read(workspaceProvider.notifier).showSession(id);
+      if (!mounted) return;
+      final ws = ref.read(workspaceProvider.notifier);
+      if (id != null) ws.showSession(id);
+      if (first) ws.takeIn();
     });
   }
 

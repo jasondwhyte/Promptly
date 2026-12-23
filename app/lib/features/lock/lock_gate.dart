@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io' show Platform;
 
 import 'package:flutter/foundation.dart' show kIsWeb;
@@ -224,14 +225,41 @@ class _PasscodePromptState extends ConsumerState<_PasscodePrompt> {
   bool _wrong = false;
   bool _busy = false;
 
+  /// Too many wrong ones: no passcode is taken until this has passed.
+  Duration _wait = Duration.zero;
+  Timer? _tick;
+
+  @override
+  void initState() {
+    super.initState();
+    _checkWait();
+  }
+
   @override
   void dispose() {
+    _tick?.cancel();
     _controller.dispose();
     super.dispose();
   }
 
+  void _checkWait() {
+    _wait = ref.read(appLockProvider.notifier).passcodeWait;
+    _tick?.cancel();
+    if (_wait > Duration.zero) {
+      _tick = Timer(const Duration(seconds: 1), () => setState(_checkWait));
+    }
+  }
+
+  String? get _problem {
+    if (_wait == Duration.zero) return _wrong ? 'That is not the passcode.' : null;
+    final seconds = (_wait.inMilliseconds / 1000).ceil();
+    final minutes = (seconds / 60).ceil();
+    final time = seconds < 60 ? '$seconds second${seconds == 1 ? '' : 's'}' : '$minutes minute${minutes == 1 ? '' : 's'}';
+    return 'Too many wrong passcodes. Try again in $time.';
+  }
+
   Future<void> _submit() async {
-    if (_busy) return;
+    if (_busy || _wait > Duration.zero) return;
     setState(() => _busy = true);
     final ok = await ref.read(appLockProvider.notifier).submitPasscode(_controller.text);
     if (!mounted) return;
@@ -239,6 +267,7 @@ class _PasscodePromptState extends ConsumerState<_PasscodePrompt> {
       _busy = false;
       _wrong = !ok;
       if (!ok) _controller.clear();
+      _checkWait();
     });
   }
 
@@ -269,7 +298,8 @@ class _PasscodePromptState extends ConsumerState<_PasscodePrompt> {
                     onSubmitted: (_) => _submit(),
                     decoration: InputDecoration(
                       labelText: 'App passcode',
-                      errorText: _wrong ? 'That is not the passcode.' : null,
+                      errorText: _problem,
+                      errorMaxLines: 2,
                     ),
                   ),
                   const SizedBox(height: 16),
@@ -283,7 +313,7 @@ class _PasscodePromptState extends ConsumerState<_PasscodePrompt> {
                       const SizedBox(width: 8),
                       FilledButton(
                         key: const Key('app-passcode-ok'),
-                        onPressed: _busy ? null : _submit,
+                        onPressed: _busy || _wait > Duration.zero ? null : _submit,
                         child: const Text('Unlock'),
                       ),
                     ],

@@ -1,7 +1,9 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:promptly/core/engine/engine.dart';
 import 'package:promptly/features/files/device_files.dart';
-import 'package:promptly/src/rust/api/files.dart';
+import 'package:promptly/features/files/left_copies.dart';
 
 import 'widget_test.dart';
 
@@ -264,6 +266,168 @@ void main() {
     await openFiles(tester, engine, device);
     await entryAction(tester, name, 'Download to this device');
     expect(device.calls, ['save as photo_gnp.exe']);
+  });
+
+  /// Upload big.iso, still running, and go back to the session.
+  Future<void> leaveAnUpload(WidgetTester tester, FakeEngine engine) async {
+    final device = FakeDeviceFiles()..picks = const [(path: '/picked/big.iso', name: 'big.iso')];
+    await openFiles(tester, engine, device);
+    await tester.tap(find.byKey(const Key('remote-upload')));
+    await tester.pump();
+    await tester.pump();
+    await tester.tap(find.byTooltip('Back to the session'));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.byKey(const Key('remote-upload')), findsNothing, reason: 'the file browser is gone');
+  }
+
+  testWidgets('a copy still running when Files is left carries on, and says how it ended', (tester) async {
+    phone(tester);
+    final engine = FakeEngine()..finishTransfers = false;
+    await leaveAnUpload(tester, engine);
+    await tester.pump(const Duration(seconds: 3));
+    expect(engine.fileCalls, isNot(contains('close 3')));
+    expect(find.byType(SnackBar), findsNothing);
+
+    engine.finishAll();
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump();
+    expect(find.text('big.iso is uploaded.'), findsOneWidget);
+    expect(engine.fileCalls.last, 'close 3', reason: 'the browser is let go of once nothing needs it');
+  });
+
+  testWidgets('a copy that fails after Files is left says so', (tester) async {
+    phone(tester);
+    final engine = FakeEngine()..finishTransfers = false;
+    await leaveAnUpload(tester, engine);
+    engine.transfers[0] = FileTransfer(
+      id: 1,
+      name: 'big.iso',
+      upload: true,
+      done: BigInt.two,
+      total: BigInt.from(10),
+      finished: true,
+      cancelled: false,
+      error: 'The connection was lost.',
+    );
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump();
+    expect(find.text('big.iso was not uploaded: The connection was lost.'), findsOneWidget);
+  });
+
+  testWidgets('opening Files again shows the copies left running, and they can be cancelled', (tester) async {
+    phone(tester);
+    final engine = FakeEngine()..finishTransfers = false;
+    await leaveAnUpload(tester, engine);
+    await tester.tap(find.byKey(const Key('session-files')));
+    await tester.pumpAndSettle();
+    expect(engine.fileCalls.where((c) => c.startsWith('open')), hasLength(1), reason: 'the same file browser');
+    expect(find.text('notes.txt'), findsOneWidget);
+    expect(find.text('0 B of 10 B'), findsOneWidget);
+    await tester.tap(find.byTooltip('Cancel upload of big.iso'));
+    await tester.pump(const Duration(seconds: 2));
+    expect(engine.fileCalls.last, 'cancel 1');
+    expect(find.text('Cancelled'), findsOneWidget);
+    expect(find.byType(SnackBar), findsNothing, reason: 'it is on show already');
+  });
+
+  testWidgets('a download that ends after Files is left can still be shared', (tester) async {
+    phone(tester);
+    final engine = FakeEngine()..finishTransfers = false;
+    final device = FakeDeviceFiles();
+    await openFiles(tester, engine, device);
+    await entryAction(tester, 'notes.txt', 'Download to this device');
+    await tester.tap(find.byTooltip('Back to the session'));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    engine.finishAll();
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pumpAndSettle();
+    expect(find.text('notes.txt is downloaded.'), findsOneWidget);
+    expect(device.calls, isEmpty, reason: 'no share sheet out of the blue');
+    await tester.tap(find.text('Share'));
+    await tester.pump();
+    expect(device.calls, ['share /cache/1/notes.txt']);
+  });
+
+  testWidgets('each download that ends after Files is left can be shared, whatever else ended', (tester) async {
+    phone(tester);
+    final engine = FakeEngine()..finishTransfers = false;
+    final device = FakeDeviceFiles()..picks = const [(path: '/picked/big.iso', name: 'big.iso')];
+    await openFiles(tester, engine, device);
+    await entryAction(tester, 'notes.txt', 'Download to this device');
+    await entryAction(tester, 'notes.txt', 'Download to this device');
+    await tester.tap(find.byKey(const Key('remote-upload')));
+    await tester.pump();
+    await tester.pump();
+    await tester.tap(find.byTooltip('Back to the session'));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    engine.finishAll();
+    engine.transfers[2] = FileTransfer(
+      id: 3,
+      name: 'big.iso',
+      upload: true,
+      done: BigInt.two,
+      total: BigInt.from(10),
+      finished: true,
+      cancelled: false,
+      error: 'The disk is full.',
+    );
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pumpAndSettle();
+    expect(find.text('1 of 3 files were not copied. big.iso: The disk is full.'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 10));
+    await tester.pumpAndSettle();
+    expect(find.text('notes.txt is downloaded.'), findsOneWidget);
+    await tester.tap(find.text('Share'));
+    await tester.pumpAndSettle();
+    expect(find.text('notes.txt is downloaded.'), findsOneWidget, reason: 'the other one');
+    await tester.tap(find.text('Share'));
+    await tester.pumpAndSettle();
+    expect(device.calls, ['pick', 'share /cache/1/notes.txt', 'share /cache/2/notes.txt']);
+  });
+
+  testWidgets('a copy that ends just before Files is left is not lost', (tester) async {
+    // Two downloads and an upload have ended; the screen saw only the first.
+    final engine = FakeEngine();
+    for (final (id, error) in [(1, null), (2, null), (3, 'The disk is full.')]) {
+      engine.transfers.add(
+        FileTransfer(
+          id: id,
+          name: 'file-$id',
+          upload: id == 3,
+          done: BigInt.one,
+          total: BigInt.one,
+          finished: true,
+          cancelled: false,
+          error: error,
+        ),
+      );
+    }
+    final container = ProviderContainer(overrides: [engineProvider.overrideWithValue(engine)]);
+    addTearDown(container.dispose);
+    const share = (then: CopyThen.share, path: '/cache/2/file-2');
+    container.read(leftCopiesProvider.notifier).leave(session: 1, browser: 3, seen: {1}, after: {2: share});
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump();
+    final told = container.read(leftCopiesProvider);
+    expect([for (final e in told) e.text], [
+      '1 of 2 files were not copied. file-3: The disk is full.',
+      'file-2 is downloaded.',
+    ]);
+    expect(told.last.next, share);
+    expect(engine.fileCalls.last, 'close 3');
+  });
+
+  testWidgets('a copy that ended while away is told on opening Files again, too', (tester) async {
+    phone(tester);
+    final engine = FakeEngine()..finishTransfers = false;
+    await leaveAnUpload(tester, engine);
+    engine.finishAll();
+    await tester.tap(find.byKey(const Key('session-files')));
+    await tester.pumpAndSettle();
+    expect(find.text('big.iso is uploaded.'), findsOneWidget);
   });
 
   testWidgets('the phone file browser and its transfers fit at double text size', (tester) async {
