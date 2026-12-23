@@ -98,16 +98,30 @@ class SessionLabelsNotifier extends Notifier<List<SessionLabel>> {
   @override
   List<SessionLabel> build() {
     try {
-      final raw = ref.watch(engineProvider).settingGet(sessionLabelsKey);
-      if (raw == null) return defaultSessionLabels;
-      final list = jsonDecode(raw);
-      if (list is! List) return defaultSessionLabels;
-      return [
-        for (final l in list)
-          if (l is Map && l['id'] is String) SessionLabel.fromJson(l.cast<String, dynamic>()),
-      ];
+      return _read(ref.watch(engineProvider));
     } catch (_) {
       return defaultSessionLabels;
+    }
+  }
+
+  static List<SessionLabel> _read(Engine engine) {
+    final raw = engine.settingGet(sessionLabelsKey);
+    if (raw == null) return defaultSessionLabels;
+    final list = jsonDecode(raw);
+    if (list is! List) return defaultSessionLabels;
+    return [
+      for (final l in list)
+        if (l is Map && l['id'] is String) SessionLabel.fromJson(l.cast<String, dynamic>()),
+    ];
+  }
+
+  /// The labels as the store holds them now: they are saved as one, and sync
+  /// may have brought in others since they were read.
+  List<SessionLabel> get _latest {
+    try {
+      return _read(ref.read(engineProvider));
+    } catch (_) {
+      return state;
     }
   }
 
@@ -122,12 +136,13 @@ class SessionLabelsNotifier extends Notifier<List<SessionLabel>> {
 
   /// Add [label], or replace the one with its id.
   void save(SessionLabel label) {
-    final i = state.indexWhere((l) => l.id == label.id);
-    _write(i < 0 ? [...state, label] : [for (final l in state) l.id == label.id ? label : l]);
+    final now = _latest;
+    final known = now.any((l) => l.id == label.id);
+    _write(known ? [for (final l in now) l.id == label.id ? label : l] : [...now, label]);
   }
 
   /// Hosts that carry it simply lose their bar.
-  void delete(String id) => _write([for (final l in state) if (l.id != id) l]);
+  void delete(String id) => _write([for (final l in _latest) if (l.id != id) l]);
 
   SessionLabel? byId(String? id) {
     for (final l in state) {

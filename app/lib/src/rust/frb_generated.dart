@@ -186,7 +186,7 @@ abstract class RustLibApi extends BaseApi {
 
   String crateApiKeysKeyFingerprint({required String publicKey});
 
-  GeneratedKey crateApiKeysKeyGenerate({
+  Future<GeneratedKey> crateApiKeysKeyGenerate({
     required SshKeyKind kind,
     required String comment,
   });
@@ -1179,17 +1179,22 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   );
 
   @override
-  GeneratedKey crateApiKeysKeyGenerate({
+  Future<GeneratedKey> crateApiKeysKeyGenerate({
     required SshKeyKind kind,
     required String comment,
   }) {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_ssh_key_kind(kind, serializer);
           sse_encode_String(comment, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 25)!;
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 25,
+            port: port_,
+          );
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_generated_key,

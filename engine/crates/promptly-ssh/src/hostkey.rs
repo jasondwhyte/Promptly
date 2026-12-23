@@ -52,14 +52,7 @@ fn describe(key: &PublicKey) -> (String, u32) {
             };
             ("ECDSA".into(), bits)
         }
-        KeyData::Rsa(k) => {
-            let bits = k
-                .n()
-                .as_positive_bytes()
-                .map(|b| b.len() as u32 * 8)
-                .unwrap_or(0);
-            ("RSA".into(), bits)
-        }
+        KeyData::Rsa(k) => ("RSA".into(), k.key_size()),
         other => (other.algorithm().as_str().to_uppercase(), 0),
     }
 }

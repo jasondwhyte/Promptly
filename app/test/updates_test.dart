@@ -3,6 +3,14 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:promptly/features/updates/updates.dart';
 
+class _DownloadsTo extends UpdateService {
+  const _DownloadsTo(this.folder);
+  final Directory folder;
+
+  @override
+  Future<Directory> downloadFolder() async => folder;
+}
+
 void main() {
   test('versions compare by number, not by text', () {
     expect(isNewer('1.0.10', '1.0.9'), isTrue);
@@ -95,11 +103,46 @@ void main() {
     test('the new version takes the folder\'s place and name', () async {
       neighbours();
       final src = tarball({'promptly-2.0.0-linux-x64/promptly': 'new'});
-      final work = await const UpdateService().swapFolder(src, dir);
+      final work = (await const UpdateService().swapFolder(src, dir))!;
       expect(File('${dir.path}/promptly').readAsStringSync(), 'new');
       expect(File('${work.path}/old/promptly').readAsStringSync(), 'old', reason: 'removed once this copy quits');
       expect(work.parent.path, root.path);
       neighboursKept();
+    });
+
+    test('files of the person\'s own in the folder move along', () async {
+      void put(String path, String text) => File('${dir.path}/$path')
+        ..createSync(recursive: true)
+        ..writeAsStringSync(text);
+      put('README.txt', 'old readme');
+      put('lib/libapp.so', 'old lib');
+      put('notes.txt', 'mine');
+      put('backup/keys/id', 'mine');
+      put('lib/python/x.py', 'mine');
+      if (!Platform.isWindows) Link('${dir.path}/link').createSync('/nowhere');
+      final src = tarball({
+        for (final (path, text) in [('promptly', 'new'), ('README.txt', 'new readme'), ('lib/libapp.so', 'new lib')])
+          'promptly-2.0.0-linux-x64/$path': text,
+      });
+      expect(await const UpdateService().swapFolder(src, dir), isNotNull);
+      String read(String path) => File('${dir.path}/$path').readAsStringSync();
+      expect([read('promptly'), read('README.txt'), read('lib/libapp.so')], ['new', 'new readme', 'new lib']);
+      for (final path in ['notes.txt', 'backup/keys/id', 'lib/python/x.py']) {
+        expect(read(path), 'mine', reason: path);
+      }
+      if (!Platform.isWindows) expect(Link('${dir.path}/link').targetSync(), '/nowhere');
+    });
+
+    test('the old folder stays when something in it is in the new version\'s way', () async {
+      final tarred = tarball({'promptly-2.0.0-linux-x64/promptly': 'new', 'promptly-2.0.0-linux-x64/extras': 'new'});
+      File('${dir.path}/extras/notes.txt')
+        ..createSync(recursive: true)
+        ..writeAsStringSync('mine');
+      expect(await const UpdateService().swapFolder(tarred, dir), isNull, reason: 'nothing to remove');
+      expect(File('${dir.path}/promptly').readAsStringSync(), 'new');
+      expect(File('${dir.path}/extras').readAsStringSync(), 'new');
+      final kept = root.listSync().whereType<Directory>().singleWhere((d) => d.path.contains('-old-'));
+      expect(File('${kept.path}/old/extras/notes.txt').readAsStringSync(), 'mine');
     });
 
     test('a tarball without the app leaves the folder and its neighbours alone', () async {
@@ -123,6 +166,24 @@ void main() {
       if (!Platform.isWindows) {
         expect(a.statSync().mode & 0x12, 0, reason: 'no writing for the group or anyone else');
       }
+    });
+
+    test('a download that is cut off says so and leaves nothing behind', () async {
+      final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(server.close);
+      server.listen((socket) async {
+        await socket.first;
+        socket.write('HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nonly this');
+        await socket.flush();
+        socket.destroy();
+      });
+      final service = _DownloadsTo(Directory('${root.path}/download')..createSync());
+      final asset = ReleaseAsset(name: 'promptly.tar.gz', url: 'http://127.0.0.1:${server.port}/x', size: 100);
+      await expectLater(
+        service.download(asset, (_) {}),
+        throwsA(isA<UpdateError>().having((e) => e.message, 'message', startsWith('The download failed.'))),
+      );
+      expect(service.folder.existsSync(), isFalse);
     });
 
     test('a used download goes, with its folder', () async {

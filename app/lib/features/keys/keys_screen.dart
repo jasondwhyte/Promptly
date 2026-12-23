@@ -22,14 +22,39 @@ class KeysScreen extends ConsumerWidget {
       builder: (_) => const _GenerateDialog(),
     );
     if (result == null || !context.mounted) return;
+    // Kept in front, so that nobody starts a second one or leaves meanwhile.
+    final navigator = Navigator.of(context, rootNavigator: true);
+    final waiting = DialogRoute<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => const PopScope(
+        canPop: false,
+        child: AlertDialog(
+          key: Key('key-generating'),
+          content: Row(
+            children: [
+              SizedBox.square(dimension: 24, child: CircularProgressIndicator(strokeWidth: 3)),
+              SizedBox(width: 20),
+              Expanded(child: Text('Generating the key. This can take a few seconds.')),
+            ],
+          ),
+        ),
+      ),
+    );
+    // The other kinds are there at once.
+    final slow = result.kind == SshKeyKind.rsa4096;
+    if (slow) navigator.push(waiting);
+    String said;
     try {
-      ref
+      await ref
           .read(identitiesProvider.notifier)
           .generate(label: result.label, kind: result.kind, localOnly: result.localOnly);
-      notYet(context, 'Generated ${result.label}.');
+      said = 'Generated ${result.label}.';
     } catch (e) {
-      notYet(context, 'Could not generate a key: $e');
+      said = 'Could not generate a key: $e';
     }
+    if (slow && navigator.mounted) navigator.removeRoute(waiting);
+    if (context.mounted) notYet(context, said);
   }
 
   Future<void> _import(BuildContext context, WidgetRef ref) async {
@@ -357,11 +382,18 @@ class _ImportDialogState extends ConsumerState<_ImportDialog> {
   }
 
   Future<void> _pickFile() async {
-    final picked = await ref.read(filePickerProvider)(label: 'Private keys', extensions: const ['ppk', 'pem', 'key']);
+    final PickedTextFile? picked;
+    try {
+      picked = await ref.read(filePickerProvider)(label: 'Private keys', extensions: const ['ppk', 'pem', 'key']);
+    } catch (e) {
+      if (mounted) setState(() => _error = 'Could not read the file: $e');
+      return;
+    }
     if (picked == null || !mounted) return;
+    final PickedTextFile(:name, :text) = picked;
     setState(() {
-      _key.text = picked.text;
-      if (_label.text.trim().isEmpty) _label.text = picked.name.replaceAll(RegExp(r'\.(ppk|pem|key)$'), '');
+      _key.text = text;
+      if (_label.text.trim().isEmpty) _label.text = name.replaceAll(RegExp(r'\.(ppk|pem|key)$'), '');
       _error = null;
     });
   }

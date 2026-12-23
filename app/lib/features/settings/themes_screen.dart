@@ -109,11 +109,18 @@ class ThemesScreen extends ConsumerWidget {
 
 /// Pick a theme file, show what is in it, and save the schemes wanted.
 Future<void> importTheme(BuildContext context, WidgetRef ref) async {
-  final picked = await ref.read(filePickerProvider)(
-    label: 'Theme files',
-    extensions: const ['itermcolors', 'json', 'toml', 'yml', 'yaml'],
-  );
+  final PickedTextFile? picked;
+  try {
+    picked = await ref.read(filePickerProvider)(
+      label: 'Theme files',
+      extensions: const ['itermcolors', 'json', 'toml', 'yml', 'yaml'],
+    );
+  } catch (e) {
+    if (context.mounted) notYet(context, 'Could not read the file: $e');
+    return;
+  }
   if (picked == null || !context.mounted) return;
+  final name = picked.name;
   final List<ThemeInfo> found;
   try {
     found = ref.read(engineProvider).themeImportPreview(picked.text, picked.name);
@@ -123,7 +130,7 @@ Future<void> importTheme(BuildContext context, WidgetRef ref) async {
   }
   await showDialog<void>(
     context: context,
-    builder: (ctx) => _ImportThemesDialog(filename: picked.name, themes: found),
+    builder: (ctx) => _ImportThemesDialog(filename: name, themes: found),
   );
 }
 

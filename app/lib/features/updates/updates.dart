@@ -197,7 +197,7 @@ class UpdateService {
       rethrow;
     } on TimeoutException {
       throw const UpdateError('GitHub did not answer in time. Check the connection and try again.');
-    } on SocketException {
+    } on IOException {
       throw const UpdateError('Could not reach GitHub. Check the connection and try again.');
     } on FormatException {
       throw const UpdateError('GitHub sent something unexpected. Try again later.');
@@ -233,15 +233,17 @@ class UpdateService {
         throw const UpdateError('The download did not match the release. Try again.');
       }
       return file;
-    } on UpdateError {
+    } catch (e) {
+      // Whatever went wrong, no part of a file is left behind.
       await _remove(dir);
-      rethrow;
-    } on TimeoutException {
-      await _remove(dir);
-      throw const UpdateError('The download stalled. Check the connection and try again.');
-    } on SocketException {
-      await _remove(dir);
-      throw const UpdateError('The download failed. Check the connection and try again.');
+      throw switch (e) {
+        UpdateError() => e,
+        TimeoutException() => const UpdateError('The download stalled. Check the connection and try again.'),
+        FileSystemException() =>
+          const UpdateError('The download could not be saved. Check that the disk has room for it and try again.'),
+        // Such as a connection that closed halfway.
+        _ => const UpdateError('The download failed. Check the connection and try again.'),
+      };
     } finally {
       client.close(force: true);
     }
@@ -355,15 +357,17 @@ class UpdateService {
     final work = await swapFolder(tarball, dir);
     // This copy runs from the old folder until it quits; Linux is fine with
     // that, and the folder goes once it has.
-    await _openWhenClosed('${dir.path}/promptly', remove: work.path);
+    await _openWhenClosed('${dir.path}/promptly', remove: work?.path);
   }
 
   /// Unpack [tarball] beside [dir] and swap it in. Everything happens in a
   /// new folder of its own next to [dir] (the same disk, so the swap is two
   /// renames), which ends up holding the old version: the caller removes it.
-  /// Nothing else beside [dir] is touched.
+  /// Nothing else beside [dir] is touched, and what [dir] held besides
+  /// Promptly moves along with it. Null when some of that could not be moved:
+  /// then the old version is kept, in a folder named after [dir].
   @visibleForTesting
-  Future<Directory> swapFolder(File tarball, Directory dir) async {
+  Future<Directory?> swapFolder(File tarball, Directory dir) async {
     final Directory work;
     try {
       work = await dir.parent.createTemp('.promptly-update-');
@@ -387,6 +391,10 @@ class UpdateService {
         await Directory(old).rename(dir.path);
         rethrow;
       }
+      if (!_carryOver(Directory(old), dir)) {
+        await work.rename('${dir.path}-old-${DateTime.now().millisecondsSinceEpoch}');
+        return null;
+      }
       return work;
     } catch (e) {
       // Unless putting the old version back failed too: then it is still in
@@ -398,6 +406,36 @@ class UpdateService {
       }
       rethrow;
     }
+  }
+
+  /// Move everything in [old] that [now] has nothing of that name for: the
+  /// person's own files, wherever in the folder they are. (What an older
+  /// version shipped and this one doesn't comes along too; it does no harm.)
+  /// Whether all of it could be moved.
+  bool _carryOver(Directory old, Directory now) {
+    var all = true;
+    try {
+      for (final entry in old.listSync(followLinks: false)) {
+        final to = '${now.path}/${entry.path.substring(old.path.length + 1)}';
+        final there = FileSystemEntity.typeSync(to, followLinks: false);
+        if (there == FileSystemEntityType.notFound) {
+          try {
+            entry.renameSync(to);
+          } on FileSystemException {
+            all = false;
+          }
+        } else if (entry is Directory && there == FileSystemEntityType.directory) {
+          all = _carryOver(entry, Directory(to)) && all;
+        } else if (entry is Directory || there == FileSystemEntityType.directory) {
+          // A folder where the new version has a file, or the other way
+          // round: not the same thing, so nothing took its place.
+          all = false;
+        }
+      }
+    } on FileSystemException {
+      return false;
+    }
+    return all;
   }
 
   /// Wait in the background for this process to end, then (after removing

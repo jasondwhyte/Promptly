@@ -298,8 +298,15 @@ impl Transport for LocalShell {
 
     fn close(&mut self) {
         // On Unix this is a hangup, which a shell can ignore: if it hasn't
-        // gone a moment later, it is killed.
-        let _ = self.killer.kill();
+        // gone a moment later, it is killed. A shell that has ended is left
+        // alone: its process id may be another program's by now.
+        {
+            let state = self.exit.state.lock().unwrap();
+            if state.code.is_some() {
+                return;
+            }
+            let _ = self.killer.kill();
+        }
         #[cfg(unix)]
         if let Some(pid) = self.pid {
             let exit = self.exit.clone();
@@ -374,6 +381,43 @@ fn dirs_home() -> Option<PathBuf> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[derive(Debug, Clone, Default)]
+    struct CountingKiller(Arc<std::sync::atomic::AtomicUsize>);
+
+    impl ChildKiller for CountingKiller {
+        fn kill(&mut self) -> io::Result<()> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        }
+        fn clone_killer(&self) -> Box<dyn ChildKiller + Send + Sync> {
+            Box::new(self.clone())
+        }
+    }
+
+    #[test]
+    fn closing_signals_a_shell_only_while_it_runs() {
+        let size = TermSize { cols: 80, rows: 24 };
+        for (program, signals) in [("true", 0), ("cat", 1)] {
+            let (mut shell, _reader) = LocalShell::spawn(size, Some(program.into()), None).unwrap();
+            if signals == 0 {
+                assert_eq!(shell.exit_code(), Some(0));
+            }
+            let mut real =
+                std::mem::replace(&mut shell.killer, Box::new(CountingKiller::default()));
+            let count = CountingKiller::default();
+            shell.killer = Box::new(count.clone());
+            shell.close();
+            assert_eq!(
+                count.0.load(std::sync::atomic::Ordering::SeqCst),
+                signals,
+                "{program}"
+            );
+            if signals > 0 {
+                let _ = real.kill();
+            }
+        }
+    }
 
     #[test]
     fn a_shell_started_without_a_locale_gets_a_utf8_one() {

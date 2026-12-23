@@ -9,7 +9,10 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 /// Generate a key pair. The private half comes back as text for the app to
 /// put in the secret store; the engine keeps nothing.
-GeneratedKey keyGenerate({required SshKeyKind kind, required String comment}) =>
+Future<GeneratedKey> keyGenerate({
+  required SshKeyKind kind,
+  required String comment,
+}) =>
     RustLib.instance.api.crateApiKeysKeyGenerate(kind: kind, comment: comment);
 
 /// Read a pasted or imported private key: its type, public half and
