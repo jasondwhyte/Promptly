@@ -1136,6 +1136,12 @@ pub fn sync_once() -> Result<(), String> {
         }
         let (vault, plan) = keep_on_device(&store, &dek, vault)?;
         let report = store.pull(&vault).map_err(|e| e.to_string())?;
+        // Said whatever comes of the rest of this run: what was read is in
+        // the store now, and the next run won't read it again.
+        {
+            let mut st = ENGINE.status.lock().unwrap();
+            st.changes = st.changes.wrapping_add(report.ops_applied as u32);
+        }
         if is_removed(&store, vault.device()) {
             return Err(removed_failure());
         }
@@ -1161,16 +1167,12 @@ pub fn sync_once() -> Result<(), String> {
             save_config(&store, &config)?;
         }
         let bytes = vault.total_bytes().ok();
-        Ok::<(Vec<String>, usize, Option<u64>), Failure>((
-            report.warnings,
-            report.ops_applied,
-            bytes,
-        ))
+        Ok::<(Vec<String>, Option<u64>), Failure>((report.warnings, bytes))
     })();
     let mut st = ENGINE.status.lock().unwrap();
     st.syncing = false;
     match &result {
-        Ok((warnings, applied, bytes)) => {
+        Ok((warnings, bytes)) => {
             if let Some(bytes) = bytes {
                 st.vault_bytes = *bytes;
             }
@@ -1178,7 +1180,6 @@ pub fn sync_once() -> Result<(), String> {
             st.last_error = None;
             st.attention = None;
             st.warnings.extend(warnings.iter().cloned());
-            st.changes = st.changes.wrapping_add(*applied as u32);
             *ENGINE.failures.lock().unwrap() = 0;
         }
         Err(e) => {
@@ -2167,6 +2168,22 @@ mod tests {
         };
         put_snippet(&phone, "p1");
         phone.push(&phone_vault).unwrap();
+        // This device can't write its own files for a moment: the run
+        // fails, but what it read from the phone is here, and the lists on
+        // screen are told so.
+        let own = folder
+            .join("devices")
+            .join(vault_device(&store).to_string());
+        let aside = root.join("aside");
+        std::fs::rename(&own, &aside).unwrap();
+        std::fs::write(&own, b"").unwrap();
+        edit("ls -lt");
+        let before = status().unwrap().changes;
+        assert!(sync_once().is_err());
+        assert!(store.get(Collection::Snippets, "p1").unwrap().is_some());
+        assert!(status().unwrap().changes > before);
+        std::fs::remove_file(&own).unwrap();
+        std::fs::rename(&aside, &own).unwrap();
         sync_once().unwrap();
         let listed_devices = || {
             status()

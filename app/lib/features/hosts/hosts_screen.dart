@@ -180,8 +180,7 @@ class _HostsScreenState extends ConsumerState<HostsScreen> {
     }
     final notifier = ref.read(hostsProvider.notifier);
     for (final id in _selected) {
-      final h = notifier.byId(id);
-      if (h != null) notifier.save(h.copyWith(groupId: target?.id));
+      notifier.update(id, (h) => h.copyWith(groupId: target?.id));
     }
     final what = count == 1 ? '1 host' : '$count hosts';
     _clearSelection();

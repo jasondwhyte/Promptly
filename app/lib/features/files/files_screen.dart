@@ -1181,6 +1181,10 @@ class _TextEditorDialogState extends State<TextEditorDialog> {
     setState(() => _saving = true);
     // What is written is what counts as saved: typing carries on meanwhile.
     final text = _controller.text;
+    if (!await _mayReplace(text)) {
+      if (mounted) setState(() => _saving = false);
+      return;
+    }
     try {
       await widget.fs.writeText(widget.entry.path, text);
       if (!mounted) return;
@@ -1198,6 +1202,42 @@ class _TextEditorDialogState extends State<TextEditorDialog> {
         _error = e is String ? e : e.toString();
       });
     }
+  }
+
+  /// Whether [text] may take the file's place. It is asked when the file is
+  /// not what it was when it was opened or last saved here: someone else's
+  /// work would go.
+  Future<bool> _mayReplace(String text) async {
+    String? now;
+    String? problem;
+    try {
+      now = await widget.fs.readText(widget.entry.path);
+    } catch (e) {
+      problem = e is String ? e : e.toString();
+    }
+    if (!mounted) return false;
+    if (problem == null && (now == _loaded || now == text)) return true;
+    final replace = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('${widget.entry.name} changed since you opened it'),
+        content: Text(
+          problem == null
+              ? 'Something else has saved it since. Saving now replaces those changes with your version.'
+              : 'It can\'t be read any more ($problem), so it may have been moved, deleted or replaced. '
+                    'Saving now puts your version there.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Keep editing')),
+          FilledButton(
+            key: const Key('editor-replace'),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Save my version'),
+          ),
+        ],
+      ),
+    );
+    return replace == true;
   }
 
   Future<void> _close() async {
