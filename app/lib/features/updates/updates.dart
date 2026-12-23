@@ -426,6 +426,10 @@ class UpdateService {
           }
         } else if (entry is Directory && there == FileSystemEntityType.directory) {
           all = _carryOver(entry, Directory(to)) && all;
+        } else if (entry is Directory || there == FileSystemEntityType.directory) {
+          // A folder where the new version has a file, or the other way
+          // round: not the same thing, so nothing took its place.
+          all = false;
         }
       }
     } on FileSystemException {

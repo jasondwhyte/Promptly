@@ -133,6 +133,18 @@ void main() {
       if (!Platform.isWindows) expect(Link('${dir.path}/link').targetSync(), '/nowhere');
     });
 
+    test('the old folder stays when something in it is in the new version\'s way', () async {
+      final tarred = tarball({'promptly-2.0.0-linux-x64/promptly': 'new', 'promptly-2.0.0-linux-x64/extras': 'new'});
+      File('${dir.path}/extras/notes.txt')
+        ..createSync(recursive: true)
+        ..writeAsStringSync('mine');
+      expect(await const UpdateService().swapFolder(tarred, dir), isNull, reason: 'nothing to remove');
+      expect(File('${dir.path}/promptly').readAsStringSync(), 'new');
+      expect(File('${dir.path}/extras').readAsStringSync(), 'new');
+      final kept = root.listSync().whereType<Directory>().singleWhere((d) => d.path.contains('-old-'));
+      expect(File('${kept.path}/old/extras/notes.txt').readAsStringSync(), 'mine');
+    });
+
     test('a tarball without the app leaves the folder and its neighbours alone', () async {
       neighbours();
       final src = tarball({'something-else/readme': 'x'});
