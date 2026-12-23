@@ -1,7 +1,9 @@
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:promptly/core/engine/engine.dart';
+import 'package:promptly/features/sessions/session_manager.dart';
 import 'package:promptly/features/sessions/session_body.dart';
 import 'package:promptly/features/terminal/terminal_view.dart';
 
@@ -245,6 +247,24 @@ void main() {
       await tester.pumpAndSettle();
       expect(engine.typed, ['101 df -h']);
       expect(tester.widget<SessionBody>(find.byType(SessionBody)).entry.label, 'web-1');
+    });
+
+    testWidgets('still asks when only one session is left by the time it is picked', (tester) async {
+      final engine = SeveralEngine();
+      await both(tester, engine);
+      await open(tester, 'Keys');
+      final item = await lookUp(tester);
+      expect(find.text('Run snippet Disk…'), findsOneWidget);
+      final container = ProviderScope.containerOf(tester.element(find.byKey(const Key('palette-field'))));
+      final sessions = container.read(sessionManagerProvider);
+      container.read(sessionManagerProvider.notifier).close(sessions.singleWhere((e) => e.label == 'web-2').id);
+      await tester.pumpAndSettle();
+      await tester.tap(item);
+      await tester.pumpAndSettle();
+      expect(engine.typed, isEmpty);
+      await tester.tap(find.descendant(of: find.byType(SimpleDialog), matching: find.text('web-1')));
+      await tester.pumpAndSettle();
+      expect(engine.typed, ['101 df -h']);
     });
 
     testWidgets('names the only session, and shows it once it has run', (tester) async {

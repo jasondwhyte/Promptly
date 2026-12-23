@@ -48,7 +48,9 @@ List<PaletteItem> paletteItems(BuildContext context, WidgetRef ref) {
           : 'Run snippet ${s.label}${live.isEmpty ? '' : '…'}',
       hint: s.firstLine,
       icon: Icons.code,
-      run: () => runSnippetInSession(context, ref, s, session: target),
+      // Sessions can end while the palette is open. One that was not named
+      // is still asked for.
+      run: () => runSnippetInSession(context, ref, s, session: target, ask: target == null),
     ));
   }
   items.addAll([
