@@ -210,6 +210,12 @@ impl SftpBackend {
         }
     }
 
+    /// Whether a file has this content. A rename whose answer was lost may
+    /// have worked, and this tells.
+    async fn holds(&self, full: &str, bytes: &[u8]) -> bool {
+        matches!(self.read(full).await, Ok(Some(now)) if now == bytes)
+    }
+
     async fn in_place(&self, full: &str) -> bool {
         self.sftp.try_exists(full).await.unwrap_or(false)
     }
@@ -369,10 +375,11 @@ impl Backend for SftpBackend {
             // Whatever is in place from here on is later than these.
             let mut outdated = self.set_aside(path).await.map_err(other)?;
             let tmp = self.write_beside(&full, bytes).await?;
-            let at_once = self.sftp.posix_rename(&tmp, &full).await;
-            if !matches!(at_once, Ok(true))
-                && self.sftp.rename(tmp.clone(), full.clone()).await.is_err()
-            {
+            let mut placed = self.sftp.posix_rename(&tmp, &full).await;
+            if matches!(placed, Ok(false) | Err(SftpFailure::Status(_))) {
+                placed = self.sftp.rename(&tmp, &full).await.map(|()| true);
+            }
+            if let Err(SftpFailure::Status(_)) = placed {
                 // Cleared first, so that no reader takes one of them for the
                 // one set aside now.
                 if self.in_place(&full).await {
@@ -388,13 +395,18 @@ impl Backend for SftpBackend {
                         self.remove_all(vec![old.clone()]).await;
                     }
                     self.remove_all(vec![tmp]).await;
-                    // It is in place all the same if the answer to a rename
-                    // that worked was lost.
-                    if !matches!(self.read(&full).await, Ok(Some(now)) if now == bytes) {
+                    if !self.holds(&full, bytes).await {
                         return Err(other(format!("replace {full}: {e}")));
                     }
                 }
                 outdated.push(old);
+            } else if let Err(e) = placed {
+                // No answer, so the new one may be in place already. It must
+                // not step aside as if it were the old one.
+                if !self.holds(&full, bytes).await {
+                    self.remove_all(vec![tmp]).await;
+                    return Err(other(format!("replace {full}: {e}")));
+                }
             }
             self.remove_all(outdated).await;
             Ok(())
@@ -628,15 +640,36 @@ mod tests {
     }
 
     #[test]
-    fn a_vault_file_in_place_counts_when_the_answer_is_lost() {
+    fn a_vault_file_in_place_counts_and_stays_when_the_answer_is_lost() {
+        // The connection for changes is lost too, at any point after it.
+        for steps in 3..10 {
+            let server = vault_server();
+            {
+                let mut disk = server.0.lock().unwrap();
+                disk.renames_over = true;
+                disk.loses_answer = true;
+                disk.changes_left = Some(steps);
+            }
+            let result = device(&server).replace("vault.json", b"new");
+            assert!(result.is_ok(), "after {steps} steps: {result:?}");
+            assert_eq!(server.at("/vault/vault.json").0, "new");
+            assert_eq!(server.paths(), ["/vault", "/vault/vault.json"]);
+            let history = std::mem::take(&mut server.0.lock().unwrap().history);
+            let there = |paths: &Vec<String>| paths.contains(&"/vault/vault.json".into());
+            assert!(history.iter().all(there), "after {steps}: {history:?}");
+        }
+    }
+
+    #[test]
+    fn a_vault_file_stays_as_it_was_when_the_request_is_lost() {
         let server = vault_server();
         {
             let mut disk = server.0.lock().unwrap();
             disk.renames_over = true;
-            disk.loses_answer = true;
+            disk.loses_request = true;
         }
-        device(&server).replace("vault.json", b"new").unwrap();
-        assert_eq!(server.at("/vault/vault.json").0, "new");
+        assert!(device(&server).replace("vault.json", b"new").is_err());
+        assert_eq!(server.at("/vault/vault.json").0, "old");
         assert_eq!(server.paths(), ["/vault", "/vault/vault.json"]);
     }
 

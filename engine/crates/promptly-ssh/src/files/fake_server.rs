@@ -68,6 +68,8 @@ pub struct Disk {
     pub renames_over: bool,
     /// Whether the answer to its next such rename is lost on the way.
     pub loses_answer: bool,
+    /// Whether the next such rename is lost before it is done.
+    pub loses_request: bool,
     /// How many more changes get through before the connection is lost.
     pub changes_left: Option<u32>,
     /// The paths there were after every rename and removal.
@@ -128,6 +130,7 @@ impl FakeServer {
             full: false,
             renames_over: false,
             loses_answer: false,
+            loses_request: false,
             changes_left: None,
             history: Vec::new(),
             listing: BTreeMap::new(),
@@ -478,6 +481,14 @@ impl russh_sftp::server::Handler for FakeServer {
         if request != POSIX_RENAME || !self.0.lock().unwrap().renames_over {
             return Err(StatusCode::OpUnsupported);
         }
+        // An answer that says nothing, rather than none that takes long.
+        let nothing = Handle {
+            id,
+            handle: String::new().into(),
+        };
+        if std::mem::take(&mut self.0.lock().unwrap().loses_request) {
+            return Ok(nothing.into());
+        }
         // Two names, each after its length in four bytes.
         let data = String::from_utf8(data).unwrap();
         let (len, rest) = data.split_at(4);
@@ -485,9 +496,7 @@ impl russh_sftp::server::Handler for FakeServer {
         let (from, rest) = rest.split_at(len as usize);
         self.in_turn(|disk| disk.rename(from, &rest[4..])).await?;
         if std::mem::take(&mut self.0.lock().unwrap().loses_answer) {
-            // One that says nothing, rather than none that takes long.
-            let handle = String::new().into();
-            return Ok(Handle { id, handle }.into());
+            return Ok(nothing.into());
         }
         Ok(ok(id).into())
     }
