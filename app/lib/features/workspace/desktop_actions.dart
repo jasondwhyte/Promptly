@@ -10,7 +10,10 @@ import '../hosts/repositories.dart';
 import '../sessions/forwards_sheet.dart';
 import '../sessions/session_manager.dart';
 import '../sessions/snippets_drawer.dart';
+import '../lock/app_lock.dart';
 import '../settings/settings_providers.dart';
+import '../shell/shell_scaffold.dart';
+import '../snippets/run_snippet.dart' show liveSessions;
 import '../terminal/paste_guard.dart';
 import 'workspace.dart';
 
@@ -24,7 +27,17 @@ class DesktopActions {
 
   WorkspaceNotifier get _ws => ref.read(workspaceProvider.notifier);
   SessionManager get _sessions => ref.read(sessionManagerProvider.notifier);
-  SessionEntry? get focused => ref.read(focusedSessionProvider);
+
+  /// The session the menus and shortcuts are for: the one in the focused
+  /// pane, or in a narrow window (a Mac's menus are there too) the one that
+  /// fills it.
+  SessionEntry? get focused {
+    if (ShellScaffold.isDesktopLayout(context)) return ref.read(focusedSessionProvider);
+    final id = int.tryParse(RegExp(r'^/sessions/(\d+)').firstMatch(_path)?.group(1) ?? '');
+    return id == null ? null : _sessions.byId(id);
+  }
+
+  String get _path => GoRouter.of(context).routerDelegate.currentConfiguration.uri.path;
 
   void newTab() {
     _ws.newTab();
@@ -59,7 +72,11 @@ class DesktopActions {
     context.go('/sessions');
   }
 
-  void closePane() => _ws.closeFocusedPane();
+  void closePane() {
+    if (!_show()) return;
+    ShellScaffold.isDesktopLayout(context) ? _ws.closeFocusedPane() : closeSession();
+  }
+
   void splitRight() => _ws.split(Axis.horizontal);
   void splitDown() => _ws.split(Axis.vertical);
   void nextTab() => _ws.nextTab();
@@ -70,15 +87,26 @@ class DesktopActions {
 
   void find() => ref.read(findRequestProvider.notifier).request();
 
-  /// The focused session while its terminal can be seen: the Sessions tab
-  /// is showing and no dialog or sheet is over it. The menus and shortcuts
-  /// work on every screen, and must not reach into a terminal behind the
-  /// one shown.
-  SessionEntry? get _onScreen {
-    final path = GoRouter.of(context).routerDelegate.currentConfiguration.uri.path;
-    // A sheet opened from the session itself is on the tab's own navigator.
-    final covered = !(ModalRoute.isCurrentOf(context) ?? true) || sessionsCovered;
-    return !covered && RegExp(r'^/sessions(/\d+)?$').hasMatch(path) ? focused : null;
+  /// The focused session while its terminal can be seen. The menus and
+  /// shortcuts work on every screen, and must not reach into a terminal
+  /// behind the one shown.
+  SessionEntry? get onScreen => _onSessions && !_covered ? focused : null;
+
+  /// The Sessions tab is showing its terminals.
+  bool get _onSessions => RegExp(r'^/sessions(/\d+)?$').hasMatch(_path);
+
+  /// A dialog or sheet is over the screen. One opened from the session
+  /// itself is on the tab's own navigator.
+  bool get _covered => !(ModalRoute.isCurrentOf(context) ?? true) || sessionsCovered;
+
+  /// Whether the terminals can be seen, for what must not be done to one
+  /// unseen. From another screen this goes to them instead, so doing it
+  /// again does it.
+  bool _show() {
+    if (_covered) return false;
+    if (_onSessions) return true;
+    context.go('/sessions');
+    return false;
   }
 
   /// Hands [intent] to the text field being typed in. False when the focus
@@ -92,13 +120,13 @@ class DesktopActions {
 
   Future<void> copy() async {
     if (_toTextField(CopySelectionTextIntent.copy)) return;
-    final text = _onScreen?.controller?.selectionText();
+    final text = onScreen?.controller?.selectionText();
     if (text != null && text.isNotEmpty) await Clipboard.setData(ClipboardData(text: text));
   }
 
   Future<void> paste() async {
     if (_toTextField(const PasteTextIntent(SelectionChangedCause.keyboard))) return;
-    final c = _onScreen?.controller;
+    final c = onScreen?.controller;
     if (c == null) return;
     final data = await Clipboard.getData(Clipboard.kTextPlain);
     var text = data?.text;
@@ -117,6 +145,7 @@ class DesktopActions {
   }
 
   void closeSession() {
+    if (!_show()) return;
     final e = focused;
     if (e != null) _sessions.close(e.id);
   }
@@ -129,7 +158,10 @@ class DesktopActions {
 
   void snippets() {
     final e = focused;
-    if (e != null) showSnippetsDrawer(context, ref, e);
+    if (e == null) return;
+    // From another screen, show first which session it is.
+    if (onScreen == null) context.go('/sessions');
+    showSnippetsDrawer(context, ref, e);
   }
 
   void files() {
@@ -137,12 +169,46 @@ class DesktopActions {
     if (e != null && !e.isLocal && e.controller != null) context.go('/sessions/${e.id}/files');
   }
 
-  void quit() {
+  /// Quit, asking first when that would end live sessions. Not while the
+  /// app is locked: the lock would hide the question.
+  Future<void> quit() async {
+    if (_asking) return;
+    final live = liveSessions(ref).length;
+    if (live > 0 && !ref.read(appLockProvider).shut) {
+      _asking = true;
+      final sure = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Quit Promptly?'),
+          content: Text(
+            live == 1 ? 'One session is still open. Quitting ends it.' : '$live sessions are still open. Quitting ends them.',
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+            FilledButton(
+              key: const Key('quit-go'),
+              autofocus: true,
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Quit'),
+            ),
+          ],
+        ),
+      ).whenComplete(() => _asking = false);
+      if (sure != true || !context.mounted) return;
+    }
     for (final e in ref.read(sessionManagerProvider)) {
       _sessions.close(e.id);
     }
-    exit(0);
+    exitApp();
   }
+
+  /// The question is up. Each menu bar has its own [DesktopActions].
+  static bool _asking = false;
+
+  /// Ends the app; a test puts something else here.
+  @visibleForTesting
+  static void Function() exitApp = _exit;
+  static void _exit() => exit(0);
 
   /// Every saved host, for the palette and the panel.
   List<Host> get hosts => ref.read(hostsProvider);

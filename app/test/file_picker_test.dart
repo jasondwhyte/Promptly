@@ -1,4 +1,6 @@
+import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:promptly/core/file_picker.dart';
@@ -9,6 +11,14 @@ void main() {
   tearDown(() => dir.deleteSync(recursive: true));
 
   int mode(String path) => File(path).statSync().mode & 0x1ff;
+
+  test('a file that is not UTF-8 is read all the same', () {
+    expect(decodeText(utf8.encode('Zoë,10.0.0.1')), 'Zoë,10.0.0.1');
+    expect(decodeText(latin1.encode('Zoë,10.0.0.1')), 'Zoë,10.0.0.1');
+    expect(decodeText(Uint8List.fromList([0xff, 0xfe, 0x5a, 0, 0xeb, 0])), 'Zë');
+    expect(decodeText(Uint8List.fromList([0xfe, 0xff, 0, 0x5a, 0, 0xeb])), 'Zë');
+    expect(decodeText(Uint8List(0)), '');
+  });
 
   test('a saved file is owner-only, even over one others could read', () async {
     final path = '${dir.path}/id_ed25519';

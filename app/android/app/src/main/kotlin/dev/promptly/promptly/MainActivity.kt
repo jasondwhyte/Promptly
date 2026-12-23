@@ -1,9 +1,13 @@
 package dev.promptly.promptly
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.PersistableBundle
 import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -48,6 +52,22 @@ class MainActivity : FlutterFragmentActivity() {
                     else -> result.notImplemented()
                 }
             }
+        // Copying a password or key: marked as sensitive, so the system's
+        // preview and the keyboard don't show it (lib/core/clipboard.dart).
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dev.promptly/clipboard")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "copySensitive" -> {
+                        try {
+                            copySensitive(call.arguments as String)
+                            result.success(null)
+                        } catch (e: RuntimeException) {
+                            result.error("failed", e.message, null)
+                        }
+                    }
+                    else -> result.notImplemented()
+                }
+            }
         // Installing a newer version downloaded from GitHub
         // (lib/features/updates/updates.dart).
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dev.promptly/update")
@@ -61,6 +81,19 @@ class MainActivity : FlutterFragmentActivity() {
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    private fun copySensitive(text: String) {
+        val clip = ClipData.newPlainText("text label", text)
+        clip.description.extras = PersistableBundle().apply {
+            // The name is read from Android 13 on; before, it does nothing.
+            putBoolean(
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) ClipDescription.EXTRA_IS_SENSITIVE
+                else "android.content.extra.IS_SENSITIVE",
+                true,
+            )
+        }
+        getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
     }
 
     // Start the service for the first open session, update its count after

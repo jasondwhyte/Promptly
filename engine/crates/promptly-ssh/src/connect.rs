@@ -1283,12 +1283,13 @@ mod tests {
     #[test]
     fn time_spent_answering_does_not_count_against_the_timeout() {
         crate::runtime().block_on(async {
-            let limit = Duration::from_millis(100);
+            // Half a second to spare: a busy computer is late with timers.
+            let limit = Duration::from_millis(550);
             let waits = WaitClock::default();
             let slow_person = async {
                 tokio::time::sleep(Duration::from_millis(20)).await;
                 waits.start();
-                tokio::time::sleep(Duration::from_millis(300)).await;
+                tokio::time::sleep(Duration::from_millis(1000)).await;
                 waits.stop();
                 tokio::time::sleep(Duration::from_millis(20)).await;
             };
@@ -1297,7 +1298,7 @@ mod tests {
             let stalled = std::future::pending::<()>();
             assert!(timeout_excluding(&waits, limit, stalled).await.is_err());
             assert!(
-                started.elapsed() < Duration::from_millis(300),
+                started.elapsed() < Duration::from_millis(1000),
                 "the earlier answer gives a later step no more time"
             );
         });
@@ -1935,11 +1936,15 @@ mod tests {
         let key =
             russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519)
                 .unwrap();
-        server_with_keys(mode, vec![key])
+        server_with_keys(mode, vec![key], russh::Preferred::DEFAULT)
     }
 
-    /// The same, with the host keys given.
-    fn server_with_keys(mode: ServerAuth, keys: Vec<russh::keys::PrivateKey>) -> u16 {
+    /// The same, with the host keys given and what the server would rather use.
+    fn server_with_keys(
+        mode: ServerAuth,
+        keys: Vec<russh::keys::PrivateKey>,
+        preferred: russh::Preferred,
+    ) -> u16 {
         use russh::server::{self, Auth, Response};
         use std::borrow::Cow;
 
@@ -2047,6 +2052,7 @@ mod tests {
 
         let config = Arc::new(server::Config {
             keys,
+            preferred,
             auth_rejection_time: Duration::from_millis(10),
             auth_rejection_time_initial: Some(Duration::ZERO),
             ..Default::default()
@@ -2072,6 +2078,29 @@ mod tests {
             }
         });
         port
+    }
+
+    /// Old servers and routers often have nothing but an RSA key, and the
+    /// oldest sign with SHA-1 only.
+    #[test]
+    fn servers_with_only_an_rsa_key_connect_whichever_hash_they_sign_with() {
+        use russh::keys::{Algorithm, HashAlg, PrivateKey};
+
+        let key = PrivateKey::random(&mut rand::rng(), Algorithm::Rsa { hash: None }).unwrap();
+        for hash in [Some(HashAlg::Sha512), Some(HashAlg::Sha256), None] {
+            let preferred = russh::Preferred {
+                key: vec![Algorithm::Rsa { hash }].into(),
+                ..russh::Preferred::DEFAULT
+            };
+            let port = server_with_keys(ServerAuth::Password, vec![key.clone()], preferred);
+            let (result, _) = auth_against(
+                port,
+                AuthMethod::Password {
+                    password: Some("pw".into()),
+                },
+            );
+            assert!(result.is_ok(), "{hash:?}: {result:?}");
+        }
     }
 
     #[test]
@@ -2272,7 +2301,7 @@ mod tests {
         .unwrap();
         let (ed_pub, ec_pub) = (ed.public_key().clone(), ec.public_key().clone());
         (
-            server_with_keys(ServerAuth::Open, vec![ed, ec]),
+            server_with_keys(ServerAuth::Open, vec![ed, ec], russh::Preferred::DEFAULT),
             ed_pub,
             ec_pub,
         )

@@ -15,7 +15,21 @@ sha1 = "0.11"
 promptly-term = { workspace = true }
 promptly-session = { workspace = true }
 # ring rather than aws-lc: pure-ish Rust, cross-compiles to Android and Windows without cmake.
-russh = { version = "0.65.1", default-features = false, features = ["flate2", "ring", "rsa"] }
+# Otherwise its default features, less the newest key exchanges and key kinds.
+russh = { version = "0.66.2", default-features = false, features = [
+    "flate2",
+    "ring",
+    "cipher-aes-cbc",
+    "cipher-aes-ctr",
+    "cipher-aes-gcm",
+    "kex-dh",
+    "kex-ecdh",
+    "kex-mlkem",
+    "key-ecdsa",
+    "key-rsa",
+    "key-encryption",
+    "hash-sha1",
+] }
 russh-sftp = "4"
 promptly-vault = { workspace = true }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "io-util", "net", "time", "macros", "fs"] }

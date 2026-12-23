@@ -17,8 +17,18 @@ env:
   FLUTTER_VERSION: 3.50.4
 
 jobs:
+  # An app whose own version is behind its release would offer that same
+  # release as an update for ever.
+  version:
+    name: The tag names this version
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - run: tools/version.sh --check "${GITHUB_REF_NAME#v}"
+
   linux:
     name: Linux packages
+    needs: version
     # The oldest Ubuntu the app is for (docs/DESIGN.md): a build needs the C
     # library of the system it was made on, or a newer one.
     runs-on: ubuntu-22.04
@@ -54,6 +64,7 @@ jobs:
 
   windows:
     name: Windows installer and zip
+    needs: version
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
@@ -91,6 +102,7 @@ jobs:
 
   android:
     name: Android APK and bundle
+    needs: version
     runs-on: ubuntu-24.04
     # Where the ANDROID_* secrets belong, so that only a release tag can use
     # them. See "Signing" in docs/DISTRIBUTION.md.
@@ -166,6 +178,7 @@ jobs:
 
   macos:
     name: macOS disk image
+    needs: version
     runs-on: macos-latest
     # A good build takes about 15 minutes. The Flutter tool has crashed and
     # then hung on the Mac runner, so stop well before GitHub's six hours.

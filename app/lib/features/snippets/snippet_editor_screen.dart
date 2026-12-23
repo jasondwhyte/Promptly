@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../core/engine/records.dart';
 import '../../core/theme/theme.dart';
 import '../../core/theme/tokens.dart';
 import 'models.dart';
@@ -27,6 +28,10 @@ class _SnippetEditorScreenState extends ConsumerState<SnippetEditorScreen> {
   final Map<String, TextEditingController> _defaults = {};
   final Map<String, TextEditingController> _prompts = {};
   List<String> _names = const [];
+  String? _error;
+
+  /// What the form described before anything on it changed.
+  late final Snippet _opened;
 
   bool get _isNew => widget.snippetId == null;
 
@@ -42,6 +47,7 @@ class _SnippetEditorScreenState extends ConsumerState<SnippetEditorScreen> {
       _prompts[v.name] = TextEditingController(text: v.prompt);
     }
     _names = Snippet.variableNames(_original.command);
+    _opened = _formSnippet();
   }
 
   @override
@@ -63,10 +69,10 @@ class _SnippetEditorScreenState extends ConsumerState<SnippetEditorScreen> {
   TextEditingController _field(Map<String, TextEditingController> map, String name) =>
       map.putIfAbsent(name, TextEditingController.new);
 
-  void _save() {
-    if (!(_form.currentState?.validate() ?? false)) return;
+  /// The snippet as the form now describes it.
+  Snippet _formSnippet() {
     final label = _label.text.trim().isEmpty ? _command.text.trim().split('\n').first : _label.text.trim();
-    final snippet = _original.copyWith(
+    return _original.copyWith(
       label: label,
       command: _command.text,
       tags: [for (final t in _tags.text.split(',')) if (t.trim().isNotEmpty) t.trim()],
@@ -79,7 +85,27 @@ class _SnippetEditorScreenState extends ConsumerState<SnippetEditorScreen> {
           ),
       ],
     );
-    ref.read(snippetsProvider.notifier).save(snippet);
+  }
+
+  void _save() {
+    if (!(_form.currentState?.validate() ?? false)) return;
+    final snippets = ref.read(snippetsProvider.notifier);
+    try {
+      // Sync may have changed it while the form was open: what was not touched
+      // here stays as it is now.
+      snippets.save(
+        Snippet.fromJson(
+          mergeEdit(
+            opened: _opened.toJson(),
+            edited: _formSnippet().toJson(),
+            now: snippets.current(_original.id)?.toJson(),
+          ),
+        ),
+      );
+    } catch (e) {
+      setState(() => _error = 'Could not save the snippet: $e');
+      return;
+    }
     context.go('/snippets');
   }
 
@@ -133,6 +159,12 @@ class _SnippetEditorScreenState extends ConsumerState<SnippetEditorScreen> {
             ],
           ),
         ),
+        // Under the Save button, where it is seen however long the form is.
+        if (_error != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
+            child: Text(_error!, style: TextStyle(color: t.danger)),
+          ),
         Expanded(
           child: Form(
             key: _form,

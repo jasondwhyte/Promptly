@@ -607,8 +607,7 @@ impl Store {
                     .or_insert_with(|| Value::String(at.clone()));
             }
         }
-        inner.state.apply(&op);
-        self.persist_op(&mut inner, col, id, &op)?;
+        self.commit(&mut inner, &op)?;
         Ok(true)
     }
 
@@ -623,20 +622,21 @@ impl Store {
             ts: inner.clock.tick(),
             at: now(),
         };
-        inner.state.apply(&op);
-        self.persist_op(&mut inner, col, id, &op)?;
+        self.commit(&mut inner, &op)?;
         Ok(true)
     }
 
-    fn persist_op(
-        &self,
-        inner: &mut Inner,
-        col: Collection,
-        id: &str,
-        op: &Op,
-    ) -> Result<(), StoreError> {
-        let rec = inner
-            .state
+    /// Save an operation: written to the database, and only then part of
+    /// what the store holds. A change that could not be written is not
+    /// shown as if it had been, and saving it again tries again.
+    fn commit(&self, inner: &mut Inner, op: &Op) -> Result<(), StoreError> {
+        let (col, id) = (op.col(), op.id());
+        let mut after = State::new();
+        if let Some(rec) = inner.state.record(col, id) {
+            after.insert_record(col, id.to_string(), rec.clone());
+        }
+        after.apply(op);
+        let rec = after
             .record(col, id)
             .cloned()
             .expect("record exists after apply");
@@ -649,6 +649,7 @@ impl Store {
         )?;
         meta_set(&tx, "clock", &counter.to_string())?;
         tx.commit()?;
+        inner.state.insert_record(col, id.to_string(), rec);
         Ok(())
     }
 
@@ -905,6 +906,26 @@ mod tests {
         assert!(v.remove(CREATED_AT).is_some(), "{}", r.json);
         assert!(v.remove(UPDATED_AT).is_some(), "{}", r.json);
         serde_json::to_string(&v).unwrap()
+    }
+
+    #[test]
+    fn a_change_that_cannot_be_written_is_not_kept() {
+        let s = Store::open_in_memory().unwrap();
+        let host = |label: &str| format!(r#"{{"id":"a","label":"{label}"}}"#);
+        s.put(Collection::Hosts, "a", &host("one")).unwrap();
+        let sql = |q: &str| s.inner.lock().unwrap().conn.execute_batch(q).unwrap();
+        sql("ALTER TABLE pending_ops RENAME TO gone");
+        assert!(s.put(Collection::Hosts, "a", &host("two")).is_err());
+        assert!(s.put(Collection::Hosts, "b", &host("new")).is_err());
+        assert!(s.delete(Collection::Hosts, "a").is_err());
+        let listed = s.list(Collection::Hosts).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(bare(&listed[0]), host("one"));
+
+        sql("ALTER TABLE gone RENAME TO pending_ops");
+        assert!(s.put(Collection::Hosts, "a", &host("two")).unwrap());
+        assert_eq!(s.pending_count().unwrap(), 2, "the second try is saved");
+        assert!(s.delete(Collection::Hosts, "a").unwrap());
     }
 
     #[test]

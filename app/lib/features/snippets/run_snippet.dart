@@ -4,7 +4,11 @@ import 'package:go_router/go_router.dart';
 
 import '../../core/theme/theme.dart';
 import '../../core/theme/tokens.dart';
+import '../hosts/host_colors.dart';
+import '../hosts/session_labels.dart';
 import '../sessions/session_manager.dart';
+import '../sessions/status_dot.dart';
+import '../workspace/workspace.dart';
 import 'models.dart';
 
 /// Ask for a snippet's variables. Returns the values, an empty map when
@@ -96,20 +100,34 @@ class _VariablesDialogState extends State<_VariablesDialog> {
   }
 }
 
+/// The sessions a command can be typed into.
+List<SessionEntry> liveSessions(WidgetRef ref) => [
+  for (final e in ref.read(sessionManagerProvider))
+    if (e.controller != null && !e.controller!.exited) e,
+];
+
 /// Run a snippet in a live session: the one given, the only one open, or
-/// one picked from a list. The command is pasted and followed by Enter.
-Future<void> runSnippetInSession(BuildContext context, WidgetRef ref, Snippet snippet, {SessionEntry? session}) async {
+/// one picked from a list. The command is pasted and followed by Enter, and
+/// the session is brought on screen. With [ask], the list comes up even when
+/// only one is open: for a caller that has said it would.
+Future<void> runSnippetInSession(
+  BuildContext context,
+  WidgetRef ref,
+  Snippet snippet, {
+  SessionEntry? session,
+  bool ask = false,
+}) async {
   final manager = ref.read(sessionManagerProvider.notifier);
   var target = session;
   if (target == null) {
-    final live = [for (final e in ref.read(sessionManagerProvider)) if (e.controller != null && !e.controller!.exited) e];
+    final live = liveSessions(ref);
     if (live.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('No live session. Open a host first, or run the snippet on hosts.')),
       );
       return;
     }
-    target = live.length == 1 ? live.single : await _pickSession(context, live);
+    target = live.length == 1 && !ask ? live.single : await _pickSession(context, live);
     if (target == null || !context.mounted) return;
   }
   final values = await askVariables(context, snippet);
@@ -118,22 +136,63 @@ Future<void> runSnippetInSession(BuildContext context, WidgetRef ref, Snippet sn
   if (controller == null || controller.exited) return;
   controller.paste(snippet.render(values));
   controller.write(const [13]);
-  if (session == null) context.go('/sessions/${target.id}');
+  // The workspace is told as well: going to the address it is already at
+  // would leave another tab in front.
+  ref.read(workspaceProvider.notifier).showSession(target.id);
+  context.go('/sessions/${target.id}');
 }
 
+/// Each session by the name it was opened under, since the server chooses
+/// the title and two servers can choose the same one.
 Future<SessionEntry?> _pickSession(BuildContext context, List<SessionEntry> live) {
   return showDialog<SessionEntry>(
     context: context,
-    builder: (ctx) => SimpleDialog(
-      title: const Text('Run in which session?'),
-      children: [
-        for (final e in live)
-          SimpleDialogOption(
-            key: Key('pick-session-${e.id}'),
-            onPressed: () => Navigator.pop(ctx, e),
-            child: Text(e.title, style: monoStyle(ctx, size: 13)),
-          ),
-      ],
-    ),
+    builder: (ctx) {
+      final t = ctx.tokens;
+      final brightness = Theme.of(ctx).brightness;
+      return SimpleDialog(
+        title: const Text('Run in which session?'),
+        children: [
+          for (final e in live)
+            SimpleDialogOption(
+              key: Key('pick-session-${e.id}'),
+              onPressed: () => Navigator.pop(ctx, e),
+              child: Row(
+                children: [
+                  SessionStatusDot(entry: e, liveColor: e.color == null ? null : hostColor(e.color, brightness)),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(e.label, style: monoStyle(ctx, size: 13, weight: FontWeight.w600, color: t.text)),
+                        if (e.title != e.label)
+                          Text(
+                            e.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: monoStyle(ctx, size: 12, color: t.muted),
+                          ),
+                      ],
+                    ),
+                  ),
+                  if (e.mark case final mark?)
+                    Padding(
+                      padding: const EdgeInsets.only(left: 12),
+                      child: Text(
+                        mark.text.toUpperCase(),
+                        style: TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.w700,
+                          color: labelColor(mark.color, brightness),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+        ],
+      );
+    },
   );
 }

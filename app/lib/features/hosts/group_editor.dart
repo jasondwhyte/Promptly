@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/engine/records.dart';
 import '../../core/theme/theme.dart';
 import '../../core/theme/tokens.dart';
 import 'host_colors.dart';
@@ -38,6 +39,7 @@ class _GroupEditorState extends ConsumerState<_GroupEditor> {
   late String? _jumpHostId = widget.group.defaults['jump_host_id'] as String?;
   String? _portError;
   String? _labelError;
+  String? _error;
 
   @override
   void dispose() {
@@ -80,13 +82,32 @@ class _GroupEditorState extends ConsumerState<_GroupEditor> {
     } else {
       defaults['identity_id'] = _identityId;
     }
-    final saved = ref.read(groupsProvider.notifier).save(Group(
-          id: widget.group.id,
-          label: _label.text.trim().isEmpty ? widget.group.label : _label.text.trim(),
-          parentId: widget.group.parentId,
-          color: _color,
-          defaults: defaults,
-        ));
+    final edited = Group(
+      id: widget.group.id,
+      label: _label.text.trim().isEmpty ? widget.group.label : _label.text.trim(),
+      parentId: widget.group.parentId,
+      color: _color,
+      defaults: defaults,
+    );
+    final groups = ref.read(groupsProvider.notifier);
+    final Group saved;
+    try {
+      // Sync may have changed it while this was open: what was not touched
+      // here stays as it is now.
+      saved = groups.save(
+        Group.fromJson(
+          mergeEdit(
+            opened: widget.group.toJson(),
+            edited: edited.toJson(),
+            now: groups.current(widget.group.id)?.toJson(),
+            deep: const {'defaults'},
+          ),
+        ),
+      );
+    } catch (e) {
+      setState(() => _error = 'Could not save the group: $e');
+      return;
+    }
     ref.invalidate(hostsProvider);
     Navigator.pop(context, saved);
   }
@@ -104,12 +125,14 @@ class _GroupEditorState extends ConsumerState<_GroupEditor> {
       ),
     );
     if (ok != true || !mounted) return;
-    final hosts = ref.read(hostsProvider.notifier);
-    for (final h in ref.read(hostsProvider)) {
-      if (h.groupId == widget.group.id) hosts.save(h.copyWith(groupId: null));
+    try {
+      ref.read(hostsProvider.notifier).emptyGroup(widget.group.id);
+      ref.read(groupsProvider.notifier).delete(widget.group.id);
+    } catch (e) {
+      setState(() => _error = 'Could not delete the group: $e');
+      return;
     }
-    ref.read(groupsProvider.notifier).delete(widget.group.id);
-    if (mounted) Navigator.pop(context);
+    Navigator.pop(context);
   }
 
   @override
@@ -235,6 +258,10 @@ class _GroupEditorState extends ConsumerState<_GroupEditor> {
                   label: const Text('Delete group'),
                 ),
               ),
+            ],
+            if (_error != null) ...[
+              const SizedBox(height: 12),
+              Text(_error!, style: TextStyle(color: t.danger)),
             ],
           ],
         ),

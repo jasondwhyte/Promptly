@@ -1,3 +1,4 @@
+import 'dart:convert' show latin1, utf8;
 import 'dart:io' show File, FileSystemException, Platform, Process, ProcessResult;
 import 'dart:math' show Random;
 import 'dart:typed_data';
@@ -27,10 +28,26 @@ List<XTypeGroup> pickerTypeGroups(String label, List<String> extensions, {bool? 
   ];
 }
 
+/// The text of a file someone chose. Mostly UTF-8, but Windows programs also
+/// write UTF-16 (marked as such at the start) and their own one-byte sets,
+/// which are read as Latin-1: the letters of western Europe come out right.
+String decodeText(Uint8List bytes) {
+  if (bytes.length >= 2 && (bytes[0] == 0xff && bytes[1] == 0xfe || bytes[0] == 0xfe && bytes[1] == 0xff)) {
+    final endian = bytes[0] == 0xff ? Endian.little : Endian.big;
+    final data = ByteData.sublistView(bytes, 2);
+    return String.fromCharCodes([for (var i = 0; i + 1 < data.lengthInBytes; i += 2) data.getUint16(i, endian)]);
+  }
+  try {
+    return utf8.decode(bytes);
+  } on FormatException {
+    return latin1.decode(bytes);
+  }
+}
+
 Future<PickedTextFile?> _pickWithPlatform({required String label, required List<String> extensions}) async {
   final file = await openFile(acceptedTypeGroups: pickerTypeGroups(label, extensions));
   if (file == null) return null;
-  return PickedTextFile(name: file.name, text: await file.readAsString());
+  return PickedTextFile(name: file.name, text: decodeText(await file.readAsBytes()));
 }
 
 /// The file picker, swapped for a fake in tests.

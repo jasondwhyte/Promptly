@@ -150,14 +150,15 @@ impl SftpBackend {
     }
 
     /// Write a whole file under a temporary name beside `full`, and return
-    /// that name. Nothing stays behind when it fails.
+    /// that name. Nothing stays behind when it fails. The name is new each
+    /// time: another device can be doing the same at this moment.
     async fn write_beside(&self, full: &str, bytes: &[u8]) -> Result<String, BackendError> {
-        let tmp = beside(full, &format!("tmp-{}", std::process::id()));
+        let tmp = beside(full, &format!("tmp-{:016x}", rand::random::<u64>()));
         let mut file = self
             .sftp
             .open_with_flags(
                 tmp.clone(),
-                OpenFlags::CREATE | OpenFlags::TRUNCATE | OpenFlags::WRITE,
+                OpenFlags::CREATE | OpenFlags::EXCLUDE | OpenFlags::WRITE,
             )
             .await
             .map_err(|e| other(format!("create {tmp}: {e}")))?;
@@ -318,10 +319,15 @@ impl Backend for SftpBackend {
                 if self.sftp.rename(tmp.clone(), full.clone()).await.is_ok() {
                     return Ok(());
                 }
-                // One left by an earlier try is out of date, unless there is
-                // nothing else.
-                if self.sftp.try_exists(full.clone()).await? {
-                    let _ = self.sftp.remove_file(old.clone()).await;
+                if self.sftp.try_exists(full.clone()).await?
+                    && self.sftp.rename(full.clone(), old.clone()).await.is_err()
+                {
+                    // One left by an earlier try is in the way. It is out of
+                    // date, unless there is nothing else: then another device
+                    // has just put it there.
+                    if self.sftp.try_exists(full.clone()).await? {
+                        let _ = self.sftp.remove_file(old.clone()).await;
+                    }
                     self.sftp.rename(full.clone(), old.clone()).await?;
                 }
                 if let Err(e) = self.sftp.rename(tmp.clone(), full.clone()).await {
@@ -431,6 +437,25 @@ mod tests {
         assert!(b.replace("vault.json", b"newer").is_err());
         assert_eq!(b.get("vault.json").unwrap(), b"new");
         assert_eq!(server.paths(), ["/vault", "/vault/vault.json"]);
+    }
+
+    #[test]
+    fn two_devices_never_write_to_one_temporary_file() {
+        let server = vault_server();
+        let (one, other) = (device(&server), device(&server));
+        crate::runtime().block_on(async {
+            let first = one
+                .write_beside("/vault/vault.json", b"the longer one")
+                .await
+                .unwrap();
+            let second = other
+                .write_beside("/vault/vault.json", b"short")
+                .await
+                .unwrap();
+            assert_ne!(first, second);
+            assert_eq!(one.sftp.read(first).await.unwrap(), b"the longer one");
+            assert_eq!(one.sftp.read(second).await.unwrap(), b"short");
+        });
     }
 
     #[test]
