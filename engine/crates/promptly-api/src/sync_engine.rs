@@ -634,8 +634,7 @@ pub fn open_to_join<'a>(
     ))
 }
 
-/// One SFTP connection is kept between runs and dropped after a failure,
-/// so the next run reconnects.
+/// One SFTP connection is kept between runs, for as long as it answers.
 static SFTP_CACHE: Mutex<Option<(String, Arc<SftpBackend>)>> = Mutex::new(None);
 
 pub fn backend_for(config: &VaultConfig) -> Result<Arc<dyn Backend>, String> {
@@ -670,9 +669,11 @@ pub fn sftp_params(store: &Store, host_id: &str) -> Result<(ConnectParams, Strin
 /// Connect to the saved host over SFTP, reusing a live connection.
 pub fn connect_sftp(host_id: &str, remote_dir: &str) -> Result<Arc<SftpBackend>, String> {
     let key = format!("{host_id}\n{remote_dir}");
-    if let Some((k, b)) = SFTP_CACHE.lock().unwrap().as_ref() {
-        if *k == key {
-            return Ok(b.clone());
+    let kept = SFTP_CACHE.lock().unwrap().clone();
+    if let Some((_, backend)) = kept.filter(|(k, _)| *k == key) {
+        // It can have dropped since, as when the computer slept.
+        if backend.answers() {
+            return Ok(backend);
         }
     }
     let store = store()?;
