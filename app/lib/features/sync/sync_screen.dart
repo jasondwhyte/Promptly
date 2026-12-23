@@ -338,6 +338,9 @@ class _SetupWizardState extends ConsumerState<SetupWizard> {
         TextField(
           key: const Key('sync-path'),
           controller: _path,
+          autocorrect: false,
+          smartDashesType: SmartDashesType.disabled,
+          smartQuotesType: SmartQuotesType.disabled,
           style: monoStyle(context, size: 13),
           decoration: const InputDecoration(hintText: '/home/you/Promptly Vault'),
         ),
@@ -399,6 +402,9 @@ class _SetupWizardState extends ConsumerState<SetupWizard> {
       TextField(
         key: const Key('sync-remote'),
         controller: _remote,
+        autocorrect: false,
+        smartDashesType: SmartDashesType.disabled,
+        smartQuotesType: SmartQuotesType.disabled,
         style: monoStyle(context, size: 13),
         decoration: const InputDecoration(hintText: 'Promptly Vault'),
       ),
@@ -481,6 +487,9 @@ class _SetupWizardState extends ConsumerState<SetupWizard> {
               TextField(
                 key: const Key('sync-recovery-input'),
                 controller: _code,
+                autocorrect: false,
+                smartDashesType: SmartDashesType.disabled,
+                smartQuotesType: SmartQuotesType.disabled,
                 autofocus: true,
                 style: monoStyle(context, size: 14),
                 decoration: const InputDecoration(hintText: 'XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX'),
@@ -492,6 +501,9 @@ class _SetupWizardState extends ConsumerState<SetupWizard> {
               TextField(
                 key: const Key('sync-join-code'),
                 controller: _joinCode,
+                autocorrect: false,
+                smartDashesType: SmartDashesType.disabled,
+                smartQuotesType: SmartQuotesType.disabled,
                 autofocus: true,
                 minLines: 2,
                 maxLines: 4,
@@ -1137,6 +1149,9 @@ class _AttentionCardState extends ConsumerState<AttentionCard> {
                 TextField(
                   key: const Key('sync-unlock-code'),
                   controller: _code,
+                  autocorrect: false,
+                  smartDashesType: SmartDashesType.disabled,
+                  smartQuotesType: SmartQuotesType.disabled,
                   style: monoStyle(context, size: 14),
                   decoration: const InputDecoration(
                     labelText: 'Recovery code',

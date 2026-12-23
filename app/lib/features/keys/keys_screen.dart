@@ -6,6 +6,7 @@ import '../../core/engine/engine.dart';
 import '../../core/file_picker.dart';
 import '../../core/theme/theme.dart';
 import '../../core/theme/tokens.dart';
+import '../hosts/inheritance.dart';
 import '../hosts/models.dart';
 import '../hosts/repositories.dart';
 import '../lock/app_lock.dart';
@@ -36,15 +37,23 @@ class KeysScreen extends ConsumerWidget {
   }
 
   Future<void> _delete(BuildContext context, WidgetRef ref, Identity identity) async {
-    final users = ref.read(hostsProvider).where((h) => h.auth.identityId == identity.id).toList();
+    final groups = ref.read(groupsProvider);
+    // A host can take the key from its group, too.
+    final users = ref.read(hostsProvider).where((h) => Inherited(h, groups).auth.identityId == identity.id).length;
+    final synced = !identity.localOnly && _syncs(ref);
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text('Delete ${identity.label}?'),
         content: Text(
-          users.isEmpty
-              ? 'The private key is removed from this device. This cannot be undone.'
-              : '${users.length} host${users.length == 1 ? ' uses' : 's use'} this key and will need another way to log in. The private key is removed from this device. This cannot be undone.',
+          [
+            if (users > 0)
+              '$users host${users == 1 ? ' uses' : 's use'} this key and will need another way to log in.',
+            synced
+                ? 'The private key is deleted from this device and from every other device that syncs with it.'
+                : 'The private key is deleted from this device.',
+            'This cannot be undone.',
+          ].join(' '),
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
@@ -57,6 +66,16 @@ class KeysScreen extends ConsumerWidget {
       ),
     );
     if (ok == true) ref.read(identitiesProvider.notifier).delete(identity.id);
+  }
+
+  /// Whether this device is set up to sync. Yes if that can't be read, so
+  /// that nobody is told less goes than does.
+  bool _syncs(WidgetRef ref) {
+    try {
+      return ref.read(engineProvider).syncStatus().configured;
+    } catch (_) {
+      return true;
+    }
   }
 
   /// The private key is shown only after the same check as using it.
@@ -390,6 +409,9 @@ class _ImportDialogState extends ConsumerState<_ImportDialog> {
             TextField(
               key: const Key('key-text'),
               controller: _key,
+              autocorrect: false,
+              smartDashesType: SmartDashesType.disabled,
+              smartQuotesType: SmartQuotesType.disabled,
               maxLines: 6,
               style: monoStyle(context, size: 12),
               decoration: const InputDecoration(

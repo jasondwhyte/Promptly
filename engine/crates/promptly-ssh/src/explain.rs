@@ -99,6 +99,29 @@ impl ConnectError {
             ConnectError::Ssh(e) => ssh(e),
         }
     }
+
+    /// Whether the same connection may work a little later: the network or
+    /// the server can come back. Not when the person or the server said no,
+    /// or when the login has to change first. Asking again then would only
+    /// repeat a question already answered, or get the login locked out.
+    pub fn may_pass(&self) -> bool {
+        match self {
+            ConnectError::Resolve { .. }
+            | ConnectError::Connect { .. }
+            | ConnectError::Timeout { .. }
+            | ConnectError::Tunnel { .. }
+            | ConnectError::Ssh(_) => true,
+            ConnectError::Jump { source, .. } => source.may_pass(),
+            ConnectError::HostKeyRejected { .. }
+            | ConnectError::HostKeyRevoked
+            | ConnectError::AuthFailed { .. }
+            | ConnectError::Agent(_)
+            | ConnectError::Cancelled
+            | ConnectError::BadKey(_)
+            | ConnectError::KeyNeedsPassphrase
+            | ConnectError::WrongPassphrase => false,
+        }
+    }
 }
 
 fn timed_out(port: u16) -> Explanation {
@@ -265,5 +288,25 @@ mod tests {
         assert!(e.hint.contains("port number"));
         let e = ConnectError::Ssh(russh::Error::Inconsistent).explain();
         assert!(e.hint.contains("Details"));
+    }
+
+    #[test]
+    fn only_what_can_come_back_is_worth_another_try() {
+        assert!(connect(NetCause::Refused).may_pass());
+        assert!(ConnectError::Ssh(russh::Error::Disconnect).may_pass());
+        let refused = || ConnectError::HostKeyRejected { changed: true };
+        assert!(!refused().may_pass());
+        let login = ConnectError::AuthFailed {
+            reason: "no".into(),
+            offered: vec![],
+        };
+        assert!(!login.may_pass());
+        // A jump host's failure is judged by what went wrong there.
+        let jump = |source| ConnectError::Jump {
+            host: "gate".into(),
+            source: Box::new(source),
+        };
+        assert!(jump(connect(NetCause::TimedOut)).may_pass());
+        assert!(!jump(refused()).may_pass());
     }
 }

@@ -179,6 +179,9 @@ class _PaletteState extends State<_Palette> {
                   child: TextField(
                     key: const Key('palette-field'),
                     controller: _field,
+                    autocorrect: false,
+                    smartDashesType: SmartDashesType.disabled,
+                    smartQuotesType: SmartQuotesType.disabled,
                     autofocus: true,
                     style: monoStyle(context, size: 14),
                     decoration: InputDecoration(

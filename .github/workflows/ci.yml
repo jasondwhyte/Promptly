@@ -13,6 +13,12 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# The same Flutter as release.yml, so what CI tests is what ships. Not 3.50.0
+# to 3.50.2: on a HiDPI Wayland screen they draw the window at twice its size
+# (flutter/flutter#196476).
+env:
+  FLUTTER_VERSION: 3.50.4
+
 jobs:
   engine:
     name: Rust engine
@@ -68,6 +74,7 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
       - name: Dependencies
         run: flutter pub get
@@ -99,6 +106,7 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
       - name: Dependencies
         run: flutter pub get
@@ -146,6 +154,7 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
       - name: Dependencies
         run: flutter pub get
@@ -188,6 +197,7 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
       - name: Upload key, when the secrets exist
         env:

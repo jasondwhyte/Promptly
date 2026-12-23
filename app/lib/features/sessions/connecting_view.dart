@@ -269,6 +269,9 @@ class _SecretPanelState extends State<_SecretPanel> {
           TextField(
             key: const Key('secret-input'),
             controller: _controller,
+            autocorrect: false,
+            smartDashesType: SmartDashesType.disabled,
+            smartQuotesType: SmartQuotesType.disabled,
             autofocus: true,
             obscureText: !_show,
             style: monoStyle(context, size: 14),
@@ -361,6 +364,9 @@ class _KeyboardPanelState extends State<_KeyboardPanel> {
           for (var i = 0; i < widget.prompts.length; i++) ...[
             TextField(
               controller: _controllers[i],
+              autocorrect: false,
+              smartDashesType: SmartDashesType.disabled,
+              smartQuotesType: SmartQuotesType.disabled,
               autofocus: i == 0,
               obscureText: !widget.prompts[i].echo,
               style: monoStyle(context, size: 14),
