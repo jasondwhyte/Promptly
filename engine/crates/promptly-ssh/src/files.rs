@@ -40,11 +40,7 @@ fn is_status(e: &russh_sftp::client::error::Error, code: StatusCode) -> bool {
 impl RemoteFs {
     /// Open the SFTP subsystem on an authenticated connection.
     pub async fn open(connection: &Arc<Connection>) -> Result<Self, SftpError> {
-        let channel = connection
-            .handle()
-            .channel_open_session()
-            .await
-            .map_err(crate::connect::ConnectError::from)?;
+        let channel = connection.open_session().await?;
         channel
             .request_subsystem(true, "sftp")
             .await

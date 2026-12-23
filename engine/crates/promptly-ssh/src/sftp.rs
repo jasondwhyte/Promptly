@@ -80,11 +80,7 @@ impl SftpBackend {
         root: &str,
     ) -> Result<Self, SftpError> {
         let connection = connect_handle(params, prompter, known_hosts).await?;
-        let channel = connection
-            .handle()
-            .channel_open_session()
-            .await
-            .map_err(ConnectError::from)?;
+        let channel = connection.open_session().await?;
         channel
             .request_subsystem(true, "sftp")
             .await

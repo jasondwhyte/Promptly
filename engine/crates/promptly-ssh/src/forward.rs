@@ -18,6 +18,7 @@ use std::collections::HashMap;
 use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use russh::client::{self, Msg};
 use russh::Channel;
@@ -25,7 +26,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
 
-use crate::connect::Handler;
+use crate::connect::{ConnectError, Handler};
+use crate::link::Link;
 use crate::runtime;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,10 +89,14 @@ struct ForwardState {
 
 type Targets = Arc<Mutex<HashMap<u32, (String, u16)>>>;
 
+/// How long a server gets to hear that the connection closes. After that it
+/// is cut off, so closing never depends on the server.
+const GOODBYE: Duration = Duration::from_secs(1);
+
 pub struct Connection {
-    handle: Arc<client::Handle<Handler>>,
+    link: Link,
     /// Jump hosts this connection runs through, nearest first.
-    hops: Vec<Arc<client::Handle<Handler>>>,
+    hops: Vec<Link>,
     /// Remote forwards by the port the server listens on, so the handler
     /// knows where a `forwarded-tcpip` channel should go.
     remote_targets: Targets,
@@ -100,22 +106,26 @@ pub struct Connection {
     /// another caller already stopping them.
     stopping: tokio::sync::Mutex<()>,
     server: String,
+    /// How long the server gets to open a session.
+    patience: Duration,
 }
 
 impl Connection {
     pub(crate) fn new(
-        handle: client::Handle<Handler>,
-        hops: Vec<Arc<client::Handle<Handler>>>,
+        link: Link,
+        hops: Vec<Link>,
         remote_targets: Targets,
         server: String,
+        patience: Duration,
     ) -> Self {
         Self {
-            handle: Arc::new(handle),
+            link,
             hops,
             remote_targets,
             forwards: Mutex::new(Vec::new()),
             stopping: tokio::sync::Mutex::new(()),
             server,
+            patience,
         }
     }
 
@@ -126,15 +136,31 @@ impl Connection {
     }
 
     pub fn handle(&self) -> &Arc<client::Handle<Handler>> {
-        &self.handle
+        &self.link.handle
     }
 
-    /// Every handle this connection keeps open, nearest first, for use as
-    /// the hops of a connection made through it.
-    pub(crate) fn into_handles(self) -> Vec<Arc<client::Handle<Handler>>> {
+    /// Everything this connection keeps open, nearest first, for use as the
+    /// hops of a connection made through it.
+    pub(crate) fn into_links(self) -> Vec<Link> {
         let mut hops = self.hops;
-        hops.push(self.handle);
+        hops.push(self.link);
         hops
+    }
+
+    /// Open a session channel, for a shell, a command or SFTP. A server
+    /// that lets the login in but never answers this is given up on.
+    pub(crate) async fn open_session(&self) -> Result<Channel<Msg>, ConnectError> {
+        let opening = self.link.handle.channel_open_session();
+        match tokio::time::timeout(self.patience, opening).await {
+            Ok(opened) => Ok(opened?),
+            Err(_) => Err(ConnectError::LoginTimeout {
+                host: match self.server.rsplit_once(':') {
+                    Some((host, _port)) => host.to_string(),
+                    None => self.server.clone(),
+                },
+                seconds: self.patience.as_secs(),
+            }),
+        }
     }
 
     /// Add a forward to the list; starts it straight away when `auto` is
@@ -183,11 +209,15 @@ impl Connection {
             state.spec.clone()
         };
         let result = match spec.kind {
-            ForwardKind::Local => start_local(self.handle.clone(), &spec).await,
-            ForwardKind::Dynamic => start_dynamic(self.handle.clone(), &spec).await,
-            ForwardKind::Remote => start_remote(&self.handle, &self.remote_targets, &spec)
-                .await
-                .map(|port| (port, None)),
+            ForwardKind::Local => start_local(self.link.handle.clone(), &spec).await,
+            ForwardKind::Dynamic => start_dynamic(self.link.handle.clone(), &spec).await,
+            ForwardKind::Remote => {
+                let starting = start_remote(&self.link.handle, &self.remote_targets, &spec);
+                match tokio::time::timeout(self.patience, starting).await {
+                    Ok(started) => started.map(|port| (port, None)),
+                    Err(_) => Err("the server did not answer".to_string()),
+                }
+            }
         };
         let mut list = self.forwards.lock().unwrap();
         let state = list.get_mut(index).ok_or("no such forward")?;
@@ -229,6 +259,7 @@ impl Connection {
         if spec.kind == ForwardKind::Remote {
             self.remote_targets.lock().unwrap().remove(&u32::from(port));
             let _ = self
+                .link
                 .handle
                 .cancel_tcpip_forward(remote_bind(&spec), u32::from(port))
                 .await;
@@ -254,17 +285,32 @@ impl Connection {
         }
     }
 
-    /// Close this connection and the jump hosts it came through.
+    /// Close this connection and the jump hosts it came through. Takes
+    /// about a second at most, whether the server listens or not.
     pub async fn disconnect(&self) {
         self.stop_forwards().await;
-        let _ = self
-            .handle
-            .disconnect(russh::Disconnect::ByApplication, "closed by user", "en")
-            .await;
-        for hop in self.hops.iter().rev() {
-            let _ = hop
-                .disconnect(russh::Disconnect::ByApplication, "closed by user", "en")
-                .await;
+        let goodbyes = async {
+            self.link.say_goodbye().await;
+            for hop in self.hops.iter().rev() {
+                hop.say_goodbye().await;
+            }
+        };
+        if tokio::time::timeout(GOODBYE, goodbyes).await.is_err() {
+            self.cut();
+        }
+    }
+
+    /// Returns once the connection to the server has been let go.
+    #[cfg(test)]
+    pub(crate) async fn ended(&self) {
+        self.link.cutter.ended().await;
+    }
+
+    /// End the connection and its jump hosts without telling the server.
+    fn cut(&self) {
+        self.link.cutter.cut();
+        for hop in &self.hops {
+            hop.cutter.cut();
         }
     }
 }

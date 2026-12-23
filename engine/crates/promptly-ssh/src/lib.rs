@@ -19,9 +19,12 @@ pub mod files;
 pub mod forward;
 pub mod hostkey;
 pub mod keys;
+mod link;
 pub mod reach;
 pub mod sftp;
 pub mod ssh_config;
+#[cfg(test)]
+mod testing;
 pub mod transport;
 
 use std::sync::LazyLock;
