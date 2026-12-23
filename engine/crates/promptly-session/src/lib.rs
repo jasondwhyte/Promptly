@@ -341,6 +341,12 @@ fn watch_sync(session: Arc<Session>, generation: u64, emit: Emit, armed: Arc<Ato
                 let Some((mut emu, exit)) = work_through(&session, emu, generation, &emit) else {
                     continue;
                 };
+                if session.exited().is_some() {
+                    // The read loop did the rest in between, showed it and
+                    // announced the end, which nothing may follow.
+                    armed.store(false, Ordering::SeqCst);
+                    return;
+                }
                 emit(SessionEvent::Frame(emu.frame()));
                 if exit {
                     // The read loop sees the end and reports it.
@@ -425,9 +431,10 @@ pub fn pump(
                 // The session has a new connection; only the old one ended.
                 return;
             }
-            // An update the program left open will never be finished, so
-            // its last output is shown before the end is announced.
-            if emu.end_sync() {
+            // An update the program left open will never be finished, and the
+            // watcher may be part way through one. Either way the last output
+            // is shown before the end is announced.
+            while emu.end_sync() || emu.has_work() {
                 match work_through(&session, emu, generation, &emit) {
                     Some((locked, _)) => emu = locked,
                     None => return,
@@ -876,6 +883,59 @@ mod tests {
             // Past the update's timeout: nothing follows the end.
             assert!(rx.recv_timeout(Duration::from_millis(500)).is_err());
         }
+    }
+
+    #[test]
+    fn a_connection_that_ends_while_held_back_output_is_worked_through_shows_it_all_first() {
+        let session = Arc::new(Session::with_scrollback(
+            SessionKind::Ssh { host: "t".into() },
+            TermSize::new(200, 60),
+            Palette::promptly_dark(),
+            Box::new(Nowhere),
+            100,
+        ));
+        let (input, output) = mpsc::channel();
+        let (tx, rx) = mpsc::channel();
+        let _h = pump(session.clone(), Box::new(Feed(output)), move |e| {
+            let _ = tx.send(e);
+        });
+        // An update left open, with work for many turns in it.
+        let mut held = b"\x1b[?2026h".to_vec();
+        held.extend(b"x\x1b[65535b".repeat(400));
+        held.extend(b"\x1b[2J\x1b[Hfinal");
+        for part in held.chunks(16 * 1024) {
+            input.send(part.to_vec()).unwrap();
+        }
+        // The connection ends just after the update was given up on.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut begun = false;
+        loop {
+            let waiting = session.emulator.lock().unwrap().sync_deadline().is_some();
+            if begun && !waiting {
+                break;
+            }
+            begun |= waiting;
+            assert!(
+                Instant::now() < deadline,
+                "the update was never given up on"
+            );
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert!(session.emulator.lock().unwrap().has_work());
+        drop(input);
+        let mut shown = false;
+        loop {
+            match rx.recv_timeout(Duration::from_secs(20)) {
+                Ok(SessionEvent::Frame(f)) => {
+                    shown = f.rows_changed.iter().any(|r| r.glyphs[0] == "f");
+                }
+                Ok(SessionEvent::Exited { .. }) => break,
+                Ok(other) => panic!("unexpected {other:?}"),
+                Err(_) => panic!("the end was never announced"),
+            }
+        }
+        assert!(shown, "the last output is on screen before the end");
+        assert!(rx.recv_timeout(Duration::from_millis(300)).is_err());
     }
 
     /// A reader that ends when told to.

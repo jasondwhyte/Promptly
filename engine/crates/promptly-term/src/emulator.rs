@@ -564,6 +564,11 @@ impl Emulator {
         })
     }
 
+    /// Whether output is left that [`Emulator::work`] could go on with now.
+    pub fn has_work(&mut self) -> bool {
+        self.find_ready()
+    }
+
     /// Put back the modes a program may have switched on, keeping the
     /// screen and scrollback, for when a new program takes over the session
     /// (a reconnect). Otherwise a full-screen program that was running when
