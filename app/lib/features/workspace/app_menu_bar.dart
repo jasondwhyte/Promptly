@@ -366,7 +366,7 @@ class _SystemMenuBarState extends ConsumerState<SystemMenuBar> with _MenuShortcu
             ),
             ..._group([
               // Promptly's own quit, so open sessions are closed properly.
-              // Quitting shows nothing, so it works while locked too.
+              // It works while locked too, and then asks nothing.
               PlatformMenuItem(
                 label: 'Quit Promptly',
                 onSelected: actions.quit,
