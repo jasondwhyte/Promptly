@@ -505,7 +505,7 @@ class SessionManager extends Notifier<List<SessionEntry>> {
       }
     } else if (flow.error != null) {
       if (entry.reconnecting) {
-        _reconnectFailed(entry, flow.errorTitle ?? flow.error!);
+        _reconnectFailed(entry, flow.errorTitle ?? flow.error!, mayPass: flow.mayPass);
       } else if (entry.error == null) {
         entry.setError(flow.error);
       }
@@ -581,16 +581,18 @@ class SessionManager extends Notifier<List<SessionEntry>> {
     });
   }
 
-  void _reconnectFailed(SessionEntry entry, String error) {
+  void _reconnectFailed(SessionEntry entry, String error, {required bool mayPass}) {
     final attempt = entry.reconnectAttempt;
-    if (attempt >= maxRetries) {
-      _givenUp.add(entry.id);
-      if (_away) _droppedAway.add(entry.id);
-      entry.clearReconnect();
-      entry.setError('Could not reconnect after $attempt tries: $error');
+    if (mayPass && attempt < maxRetries) {
+      _scheduleReconnect(entry, attempt: attempt + 1);
       return;
     }
-    _scheduleReconnect(entry, attempt: attempt + 1);
+    _givenUp.add(entry.id);
+    // Coming back to the app is a good time for another try after a
+    // failing network, but not after a no.
+    if (_away && mayPass) _droppedAway.add(entry.id);
+    entry.clearReconnect();
+    entry.setError(mayPass ? 'Could not reconnect after $attempt tries: $error' : 'Stopped reconnecting: $error');
   }
 
   /// Reconnect straight away, keeping the screen; for the button on an

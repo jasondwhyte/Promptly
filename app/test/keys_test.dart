@@ -131,7 +131,7 @@ void main() {
 
   testWidgets('trying again after the host was given another key saves the passphrase on the key tried', (tester) async {
     final engine = lockedKeyEngine()
-      ..failWith = const SshEvent(kind: SshEventKind.failed, secretForKey: false, error: 'nothing is listening there');
+      ..failWith = const SshEvent(kind: SshEventKind.failed, secretForKey: false, mayPass: true, error: 'nothing is listening there');
     engine.records['identities']!['k0'] = jsonEncode({...identity(engine, 'k1'), 'id': 'k0', 'label': 'other'});
     await tester.pumpWidget(app(engine));
     await tester.pumpAndSettle();
