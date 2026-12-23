@@ -109,6 +109,7 @@ impl ConnectError {
             ConnectError::Resolve { .. }
             | ConnectError::Connect { .. }
             | ConnectError::Timeout { .. }
+            | ConnectError::LoginTimeout { .. }
             | ConnectError::Tunnel { .. }
             | ConnectError::Ssh(_) => true,
             ConnectError::Jump { source, .. } => source.may_pass(),
@@ -294,6 +295,11 @@ mod tests {
     fn only_what_can_come_back_is_worth_another_try() {
         assert!(connect(NetCause::Refused).may_pass());
         assert!(ConnectError::Ssh(russh::Error::Disconnect).may_pass());
+        let silent = ConnectError::LoginTimeout {
+            host: "web".into(),
+            seconds: 30,
+        };
+        assert!(silent.may_pass());
         let refused = || ConnectError::HostKeyRejected { changed: true };
         assert!(!refused().may_pass());
         let login = ConnectError::AuthFailed {
