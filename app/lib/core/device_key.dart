@@ -9,6 +9,9 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 abstract class KeySlot {
   Future<String?> read();
   Future<void> write(String value);
+
+  /// Write [value] over whatever is there, also what can't be read.
+  Future<void> replace(String value);
 }
 
 /// The platform's secure storage: Keychain, Keystore, Credential Manager or
@@ -34,6 +37,19 @@ class SecureStorageSlot implements KeySlot {
 
   @override
   Future<void> write(String value) => _storage.write(key: _name, value: value);
+
+  @override
+  Future<void> replace(String value) async {
+    // Here the old value is given up, so on Android the plugin may clear a
+    // storage whose own key is gone, which is the only way to use it again.
+    const android = AndroidOptions(resetOnError: true);
+    try {
+      await _storage.delete(key: _name, aOptions: android);
+    } catch (_) {
+      // Then writing over it may still work.
+    }
+    await _storage.write(key: _name, value: value, aOptions: android);
+  }
 }
 
 /// What became of the device key at startup.
@@ -90,11 +106,20 @@ Future<DeviceKey> loadDeviceKey({KeySlot slot = const SecureStorageSlot(), bool?
     return const DeviceKeyRefused();
   }
   if (sealed) return const DeviceKeyRefused();
+  return _makeKey(slot, slot.write, noStorage);
+}
+
+/// A new key over whatever [slot] holds, for starting over once the old one
+/// is lost for good. Only after what that one encrypted is out of the way.
+Future<DeviceKey> replaceDeviceKey({KeySlot slot = const SecureStorageSlot(), bool? linux}) =>
+    _makeKey(slot, slot.replace, (linux ?? Platform.isLinux) ? const DeviceKeyNoStorage() : const DeviceKeyRefused());
+
+Future<DeviceKey> _makeKey(KeySlot slot, Future<void> Function(String) write, DeviceKey noStorage) async {
   final rnd = Random.secure();
   final key = Uint8List.fromList(List.generate(32, (_) => rnd.nextInt(256)));
   final encoded = base64Encode(key);
   try {
-    await slot.write(encoded);
+    await write(encoded);
     // Some stores report success without keeping the value; a key that is
     // not there next launch would lock every secret away.
     if (await slot.read() != encoded) return noStorage;

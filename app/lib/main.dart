@@ -30,7 +30,16 @@ Future<void> main() async {
   if (key is DeviceKeyRefused) {
     // An empty app would look as if everything were gone. This can only be
     // asked again before the engine opens the database.
-    runApp(KeyRefusedApp(tryAgain: () => loadDeviceKey(dataDir: dataDir), onDone: _start));
+    runApp(
+      KeyRefusedApp(
+        tryAgain: () => loadDeviceKey(dataDir: dataDir),
+        startOver: () async {
+          await rust_store.startOver();
+          return replaceDeviceKey();
+        },
+        onDone: _start,
+      ),
+    );
   } else {
     _start(key);
   }

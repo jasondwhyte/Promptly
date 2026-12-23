@@ -25,6 +25,12 @@ class FakeSlot implements KeySlot {
     if (writeFails) throw Exception('locked');
     if (!dropsWrites) value = v;
   }
+
+  @override
+  Future<void> replace(String v) async {
+    readFails = false;
+    await write(v);
+  }
 }
 
 void main() {
@@ -46,6 +52,16 @@ void main() {
   test('on Linux, a missing keyring means plain files', () async {
     expect(await loadDeviceKey(slot: FakeSlot(readFails: true), linux: true), isA<DeviceKeyNoStorage>());
     expect(await loadDeviceKey(slot: FakeSlot(writeFails: true), linux: true), isA<DeviceKeyNoStorage>());
+  });
+
+  test('starting over makes a new key over one that is damaged or cannot be read', () async {
+    for (final slot in [FakeSlot(value: 'not base64!'), FakeSlot(value: 'x', readFails: true), FakeSlot()]) {
+      final made = await replaceDeviceKey(slot: slot, linux: false);
+      final read = await loadDeviceKey(slot: slot, linux: false);
+      expect((read as DeviceKeyReady).bytes, (made as DeviceKeyReady).bytes);
+    }
+    expect(await replaceDeviceKey(slot: FakeSlot(writeFails: true), linux: false), isA<DeviceKeyRefused>());
+    expect(await replaceDeviceKey(slot: FakeSlot(writeFails: true), linux: true), isA<DeviceKeyNoStorage>());
   });
 
   test('a damaged stored key is refused and never replaced', () async {

@@ -796,6 +796,19 @@ impl Store {
         })
     }
 
+    /// Keep the encrypted database at `path`, whose key is lost for good,
+    /// under another name, so that the next [`Store::open`] starts a new
+    /// one. A plain one stays, since it still opens. Refused with
+    /// [`StoreError::Busy`] while a store has it open.
+    pub fn put_aside(path: &Path) -> Result<(), StoreError> {
+        if file_kind(path)? != FileKind::Encrypted {
+            return Ok(());
+        }
+        let lock = open_lock(path)?;
+        let _alone = Alone::take(&lock, path)?;
+        set_aside(path)
+    }
+
     /// Encrypt the database under `key` from now on, for when the key it
     /// is derived from changes. Only for a store opened with a key.
     pub fn rekey(&self, key: &DbKey) -> Result<(), StoreError> {

@@ -7,7 +7,7 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `collection`, `delete_secret_record`, `known_hosts_files`, `open_store`, `secret_store`, `secrets`, `set_key`, `store`, `validate`
+// These functions are ignored because they are not marked as `pub`: `collection`, `delete_secret_record`, `known_hosts_files`, `open_store`, `secret_store`, `secrets`, `set_key`, `start_over_in`, `store`, `validate`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `DeviceKey`
 
 /// Hand the engine the device key from the platform's secure storage, so
@@ -29,6 +29,12 @@ void setNoDeviceKey() => RustLib.instance.api.crateApiStoreSetNoDeviceKey();
 /// kept in memory only, never written unencrypted.
 void setDeviceKeyUnavailable() =>
     RustLib.instance.api.crateApiStoreSetDeviceKeyUnavailable();
+
+/// Start as if new, after the device key was lost for good. What it
+/// encrypted (the local database, the saved secrets and the servers trusted
+/// here) is kept beside the new files under names with `.unreadable-`, though
+/// nothing opens it. Call it before [`set_device_key`] and the others.
+Future<void> startOver() => RustLib.instance.api.crateApiStoreStartOver();
 
 SecretsState secretsState() => RustLib.instance.api.crateApiStoreSecretsState();
 

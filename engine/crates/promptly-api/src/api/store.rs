@@ -84,6 +84,24 @@ pub fn set_device_key_unavailable() -> Result<(), String> {
     set_key(DeviceKey::Unavailable)
 }
 
+/// Start as if new, after the device key was lost for good. What it
+/// encrypted (the local database, the saved secrets and the servers trusted
+/// here) is kept beside the new files under names with `.unreadable-`, though
+/// nothing opens it. Call it before [`set_device_key`] and the others.
+pub fn start_over() -> Result<(), String> {
+    if DEVICE_KEY.lock().unwrap().is_some() {
+        return Err("Promptly has already started".into());
+    }
+    start_over_in(&data_dir())
+}
+
+fn start_over_in(dir: &std::path::Path) -> Result<(), String> {
+    // The database first: it is refused while another Promptly has it open.
+    Store::put_aside(&dir.join("promptly.db")).map_err(|e| e.to_string())?;
+    FileSecretStore::put_aside(&dir.join("secrets")).map_err(|e| e.to_string())?;
+    FileKnownHosts::put_aside(dir.join("known_hosts")).map_err(|e| e.to_string())
+}
+
 fn set_key(key: DeviceKey) -> Result<(), String> {
     if SECRETS.lock().unwrap().is_some() {
         return Err("the secret store is already open".into());
@@ -325,6 +343,69 @@ mod tests {
             .unwrap();
         delete_secret_record(&store, "pw").unwrap();
         assert!(store.get(Collection::Secrets, "pw").unwrap().is_none());
+    }
+
+    #[test]
+    fn starting_over_keeps_what_the_lost_key_encrypted_and_nothing_else_moves() {
+        use promptly_ssh::{KnownHosts, PublicKey};
+        let dir = std::env::temp_dir().join(format!("promptly-api-over-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (db, secrets, known) = (
+            dir.join("promptly.db"),
+            dir.join("secrets"),
+            dir.join("known_hosts"),
+        );
+        let trusted = promptly_ssh::keys::generate(promptly_ssh::keys::KeyKind::Ed25519, "");
+        let trusted = PublicKey::from_openssh(&trusted.unwrap().public_openssh).unwrap();
+        let names = || {
+            let mut names: Vec<String> = std::fs::read_dir(&dir)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .filter(|n| ![".lock", "-wal", "-shm"].iter().any(|s| n.ends_with(s)))
+                .collect();
+            names.sort();
+            names
+        };
+
+        let lost = Dek::generate();
+        FileSecretStore::new(secrets.clone())
+            .put("plain", b"from before the key")
+            .unwrap();
+        let plain = std::fs::read(secrets.join("plain")).unwrap();
+        let store = open_store(&DeviceKey::Key(lost.clone()), &db).unwrap();
+        store.put(Collection::Hosts, "h", HOST).unwrap();
+        FileSecretStore::encrypted(secrets.clone(), lost.clone())
+            .put("sealed", b"hunter2")
+            .unwrap();
+        std::fs::write(secrets.join("plain"), &plain).unwrap();
+        FileKnownHosts::new(vec![], known.clone())
+            .sealed(lost)
+            .remember("web", 22, &trusted)
+            .unwrap();
+
+        assert!(start_over_in(&dir).unwrap_err().contains("another copy"));
+        assert_eq!(names(), ["known_hosts", "promptly.db", "secrets"]);
+        drop(store);
+        start_over_in(&dir).unwrap();
+        let kept = names();
+        assert_eq!(kept.len(), 4, "{kept:?}");
+        assert!(kept[0].starts_with("known_hosts.unreadable-"));
+        assert!(kept[1].starts_with("promptly.db.unreadable-"));
+        assert_eq!(kept[2], "secrets");
+        assert!(kept[3].starts_with("secrets.unreadable-"));
+
+        // Again, with nothing the lost key encrypted: all of it stays.
+        let key = Dek::generate();
+        drop(open_store(&DeviceKey::NoStorage, &db).unwrap());
+        start_over_in(&dir).unwrap();
+        assert_eq!(names().len(), 5);
+        let store = open_store(&DeviceKey::Key(key.clone()), &db).unwrap();
+        assert!(store.list(Collection::Hosts).unwrap().is_empty());
+        let saved = FileSecretStore::encrypted(secrets, key);
+        assert_eq!(saved.list().unwrap(), ["plain"]);
+        assert_eq!(saved.get("plain").unwrap().unwrap(), b"from before the key");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
