@@ -2,7 +2,7 @@
 //! give to root: files that belong to other people. It knows everything by
 //! its full path; the folders things are in are taken to be there.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use russh_sftp::client::SftpSession;
@@ -26,6 +26,8 @@ pub struct Node {
     pub gid: u32,
     /// The low twelve bits.
     pub mode: u32,
+    /// Counts up with every file made.
+    pub made: u32,
 }
 
 impl Node {
@@ -40,6 +42,8 @@ impl Node {
             uid: Some(self.uid),
             gid: Some(self.gid),
             permissions: Some(kind | self.mode),
+            atime: Some(self.made),
+            mtime: Some(self.made),
             ..FileAttributes::default()
         }
     }
@@ -53,30 +57,112 @@ pub struct Disk {
     pub groups: Vec<u32>,
     /// Whether asking for a path's real name follows symlinks.
     pub resolves_links: bool,
+    /// Whether the disk has no room for anything more.
+    pub full: bool,
+    /// How many more changes get through before the connection is lost.
+    pub changes_left: Option<u32>,
+    /// The paths there were after every rename and removal.
+    pub history: Vec<Vec<String>>,
+    /// Folders opened for listing and not listed yet, by their handles.
+    listing: BTreeMap<String, String>,
+    made: u32,
+}
+
+/// Whose rename or removal comes next, for a test where several connections
+/// work on the same files. Once there is no order left, anyone's does.
+pub struct Turns {
+    order: Mutex<VecDeque<usize>>,
+    moved_on: tokio::sync::Notify,
+}
+
+impl Turns {
+    pub fn new(order: impl IntoIterator<Item = usize>) -> Arc<Self> {
+        Arc::new(Self {
+            order: Mutex::new(order.into_iter().collect()),
+            moved_on: tokio::sync::Notify::new(),
+        })
+    }
+
+    /// `who` changes nothing more, so nobody waits for it.
+    pub fn done(&self, who: usize) {
+        self.order.lock().unwrap().retain(|next| *next != who);
+        self.moved_on.notify_waiters();
+    }
+
+    async fn wait(&self, who: usize) {
+        loop {
+            let mut moved_on = std::pin::pin!(self.moved_on.notified());
+            moved_on.as_mut().enable();
+            if self.order.lock().unwrap().front().is_none_or(|n| *n == who) {
+                return;
+            }
+            moved_on.await;
+        }
+    }
+
+    fn over(&self) {
+        self.order.lock().unwrap().pop_front();
+        self.moved_on.notify_waiters();
+    }
 }
 
 #[derive(Clone)]
-pub struct FakeServer(pub Arc<Mutex<Disk>>);
+pub struct FakeServer(pub Arc<Mutex<Disk>>, Option<(usize, Arc<Turns>)>);
 
 impl FakeServer {
     pub fn new(uid: u32, groups: &[u32]) -> Self {
-        Self(Arc::new(Mutex::new(Disk {
+        let disk = Disk {
             nodes: BTreeMap::new(),
             uid,
             groups: groups.to_vec(),
             resolves_links: true,
-        })))
+            full: false,
+            changes_left: None,
+            history: Vec::new(),
+            listing: BTreeMap::new(),
+            made: 0,
+        };
+        Self(Arc::new(Mutex::new(disk)), None)
+    }
+
+    /// The same server, for the connection that is `who` in `turns`.
+    pub fn taking_turns(&self, who: usize, turns: &Arc<Turns>) -> Self {
+        Self(self.0.clone(), Some((who, turns.clone())))
+    }
+
+    /// Rename or remove something, when it is this connection's turn.
+    async fn in_turn(
+        &self,
+        change: impl FnOnce(&mut Disk) -> Result<(), StatusCode>,
+    ) -> Result<(), StatusCode> {
+        if let Some((who, turns)) = &self.1 {
+            turns.wait(*who).await;
+        }
+        let result = {
+            let mut disk = self.0.lock().unwrap();
+            let result = disk.change().and_then(|()| change(&mut disk));
+            let paths = disk.nodes.keys().cloned().collect();
+            disk.history.push(paths);
+            result
+        };
+        if let Some((_, turns)) = &self.1 {
+            turns.over();
+        }
+        result
     }
 
     pub fn file(&self, path: &str, text: &str, uid: u32, gid: u32, mode: u32) {
         let kind = Kind::File(text.into());
+        let mut disk = self.0.lock().unwrap();
+        let made = disk.next_made();
         let node = Node {
             kind,
             uid,
             gid,
             mode,
+            made,
         };
-        self.0.lock().unwrap().nodes.insert(path.into(), node);
+        disk.nodes.insert(path.into(), node);
     }
 
     pub fn link(&self, path: &str, to: &str) {
@@ -85,6 +171,7 @@ impl FakeServer {
             uid: 0,
             gid: 0,
             mode: 0o777,
+            made: 0,
         };
         self.0.lock().unwrap().nodes.insert(path.into(), node);
     }
@@ -95,6 +182,7 @@ impl FakeServer {
             uid,
             gid,
             mode: 0o755,
+            made: 0,
         };
         self.0.lock().unwrap().nodes.insert(path.into(), node);
     }
@@ -107,6 +195,7 @@ impl FakeServer {
                 uid,
                 gid,
                 mode,
+                ..
             }) => (text.clone(), *uid, *gid, *mode),
             other => panic!("{path} is {other:?}"),
         }
@@ -116,10 +205,14 @@ impl FakeServer {
         self.0.lock().unwrap().nodes.keys().cloned().collect()
     }
 
-    pub async fn connect(&self) -> RemoteFs {
+    pub async fn session(&self) -> SftpSession {
         let (ours, theirs) = tokio::io::duplex(1 << 16);
         russh_sftp::server::run(theirs, self.clone()).await;
-        let sftp = SftpSession::new(ours).await.unwrap();
+        SftpSession::new(ours).await.unwrap()
+    }
+
+    pub async fn connect(&self) -> RemoteFs {
+        let sftp = self.session().await;
         RemoteFs { sftp }
     }
 }
@@ -136,6 +229,23 @@ impl Disk {
             path = to.clone();
         }
         path
+    }
+
+    fn next_made(&mut self) -> u32 {
+        self.made += 1;
+        self.made
+    }
+
+    /// Whether a change still gets through.
+    fn change(&mut self) -> Result<(), StatusCode> {
+        match &mut self.changes_left {
+            Some(0) => Err(StatusCode::ConnectionLost),
+            Some(left) => {
+                *left -= 1;
+                Ok(())
+            }
+            None => Ok(()),
+        }
     }
 
     fn node(&self, path: &str) -> Result<&Node, StatusCode> {
@@ -163,7 +273,7 @@ fn ok(id: u32) -> Status {
     }
 }
 
-/// Handles are the paths they were opened with.
+/// Handles are the paths they were opened with, a folder's with a number.
 impl russh_sftp::server::Handler for FakeServer {
     type Error = StatusCode;
 
@@ -179,6 +289,9 @@ impl russh_sftp::server::Handler for FakeServer {
         attrs: FileAttributes,
     ) -> Result<Handle, StatusCode> {
         let mut disk = self.0.lock().unwrap();
+        if pflags.contains(OpenFlags::WRITE) {
+            disk.change()?;
+        }
         if pflags.contains(OpenFlags::EXCLUDE) && disk.nodes.contains_key(&filename) {
             return Err(StatusCode::Failure);
         }
@@ -201,6 +314,7 @@ impl russh_sftp::server::Handler for FakeServer {
                     uid: disk.uid,
                     gid: disk.groups[0],
                     mode: attrs.permissions.unwrap_or(0o644) & 0o7777,
+                    made: disk.next_made(),
                 };
                 disk.nodes.insert(path.clone(), node);
             }
@@ -220,6 +334,10 @@ impl russh_sftp::server::Handler for FakeServer {
         data: Vec<u8>,
     ) -> Result<Status, StatusCode> {
         let mut disk = self.0.lock().unwrap();
+        disk.change()?;
+        if disk.full {
+            return Err(StatusCode::Failure);
+        }
         let node = disk.nodes.get_mut(&handle).ok_or(StatusCode::NoSuchFile)?;
         let Kind::File(text) = &mut node.kind else {
             return Err(StatusCode::Failure);
@@ -285,11 +403,14 @@ impl russh_sftp::server::Handler for FakeServer {
     }
 
     async fn remove(&mut self, id: u32, filename: String) -> Result<Status, StatusCode> {
-        let mut disk = self.0.lock().unwrap();
-        if disk.node(&filename)?.kind == Kind::Folder {
-            return Err(StatusCode::Failure);
-        }
-        disk.nodes.remove(&filename);
+        self.in_turn(|disk| {
+            if disk.node(&filename)?.kind == Kind::Folder {
+                return Err(StatusCode::Failure);
+            }
+            disk.nodes.remove(&filename);
+            Ok(())
+        })
+        .await?;
         Ok(ok(id))
     }
 
@@ -299,13 +420,39 @@ impl russh_sftp::server::Handler for FakeServer {
         oldpath: String,
         newpath: String,
     ) -> Result<Status, StatusCode> {
-        let mut disk = self.0.lock().unwrap();
-        if disk.nodes.contains_key(&newpath) {
-            return Err(StatusCode::Failure);
-        }
-        let node = disk.nodes.remove(&oldpath).ok_or(StatusCode::NoSuchFile)?;
-        disk.nodes.insert(newpath, node);
+        self.in_turn(|disk| {
+            if disk.nodes.contains_key(&newpath) {
+                return Err(StatusCode::Failure);
+            }
+            let node = disk.nodes.remove(&oldpath).ok_or(StatusCode::NoSuchFile)?;
+            disk.nodes.insert(newpath, node);
+            Ok(())
+        })
+        .await?;
         Ok(ok(id))
+    }
+
+    async fn opendir(&mut self, id: u32, path: String) -> Result<Handle, StatusCode> {
+        let mut disk = self.0.lock().unwrap();
+        disk.node(&path)?;
+        let handle = format!("{path} {}", disk.next_made());
+        disk.listing.insert(handle.clone(), path);
+        Ok(Handle { id, handle })
+    }
+
+    async fn readdir(&mut self, id: u32, handle: String) -> Result<Name, StatusCode> {
+        let mut disk = self.0.lock().unwrap();
+        let path = disk.listing.remove(&handle).ok_or(StatusCode::Eof)?;
+        let inside = format!("{path}/");
+        let files = disk
+            .nodes
+            .iter()
+            .filter_map(|(path, node)| {
+                let name = path.strip_prefix(&inside)?;
+                (!name.contains('/')).then(|| File::new(name, node.attributes()))
+            })
+            .collect();
+        Ok(Name { id, files })
     }
 
     async fn realpath(&mut self, id: u32, path: String) -> Result<Name, StatusCode> {

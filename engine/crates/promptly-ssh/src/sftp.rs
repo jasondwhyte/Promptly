@@ -57,18 +57,46 @@ impl Prompter for QuietPrompter {
 }
 
 pub struct SftpBackend {
-    /// Keeps the connection open for as long as the backend lives.
-    _connection: Connection,
+    /// Keeps the connection open for as long as the backend lives. Only
+    /// tests, whose server is in memory, have none.
+    _connection: Option<Connection>,
     sftp: SftpSession,
     root: String,
 }
 
-fn is_status(e: &russh_sftp::client::error::Error, code: StatusCode) -> bool {
-    matches!(e, russh_sftp::client::error::Error::Status(s) if s.status_code == code)
+type SftpFailure = russh_sftp::client::error::Error;
+
+fn is_status(e: &SftpFailure, code: StatusCode) -> bool {
+    matches!(e, SftpFailure::Status(s) if s.status_code == code)
 }
 
 fn other(e: impl std::fmt::Display) -> BackendError {
     BackendError::Other(format!("sftp: {e}"))
+}
+
+/// Beside `full`, hidden from listings, for a file not in place yet.
+fn beside(full: &str, ending: &str) -> String {
+    let (dir, name) = match full.rfind('/') {
+        Some(at) => full.split_at(at + 1),
+        None => ("", full),
+    };
+    format!("{dir}.{name}.{ending}")
+}
+
+/// In the name the old vault file has while the new one takes its place:
+/// `.vault.json.replaced-` and a number of its own.
+const REPLACED: &str = "replaced-";
+
+/// The file that the one called `name` stands in for, if it does.
+fn stands_in_for(name: &str) -> Option<&str> {
+    let (name, _) = name.strip_prefix('.')?.rsplit_once(REPLACED)?;
+    name.strip_suffix('.')
+}
+
+/// Whether `path` can have such a stand-in: only the vault file is ever
+/// replaced, and it alone is in no folder of its own.
+fn is_replaced(path: &str) -> bool {
+    !path.is_empty() && !path.contains('/')
 }
 
 impl SftpBackend {
@@ -89,7 +117,7 @@ impl SftpBackend {
         let sftp = SftpSession::new(channel.into_stream()).await?;
         let root = root.trim().trim_end_matches('/').to_string();
         let backend = Self {
-            _connection: connection,
+            _connection: Some(connection),
             sftp,
             root,
         };
@@ -130,6 +158,70 @@ impl SftpBackend {
         }
     }
 
+    /// Write a whole file under a temporary name beside `full`, and return
+    /// that name. Nothing stays behind when it fails. The name is new each
+    /// time: another device can be doing the same at this moment.
+    async fn write_beside(&self, full: &str, bytes: &[u8]) -> Result<String, BackendError> {
+        let tmp = beside(full, &format!("tmp-{:016x}", rand::random::<u64>()));
+        // The crate's `write` opens without CREATE; open the file ourselves.
+        let mut file = self
+            .sftp
+            .open_with_flags(
+                tmp.clone(),
+                OpenFlags::CREATE | OpenFlags::EXCLUDE | OpenFlags::WRITE,
+            )
+            .await
+            .map_err(|e| other(format!("create {tmp}: {e}")))?;
+        let written = match file.write_all(bytes).await {
+            Ok(()) => file
+                .close()
+                .await
+                .map_err(|e| other(format!("close {tmp}: {e}"))),
+            Err(e) => Err(other(format!("write {tmp}: {e}"))),
+        };
+        if let Err(e) = written {
+            let _ = self.sftp.remove_file(tmp).await;
+            return Err(e);
+        }
+        Ok(tmp)
+    }
+
+    /// The old vault files set aside for `name`, in the vault's own folder,
+    /// the last one written first.
+    async fn set_aside(&self, name: &str) -> Result<Vec<String>, SftpFailure> {
+        let read = match self.sftp.read_dir(self.root.clone()).await {
+            Ok(read) => read,
+            Err(e) if is_status(&e, StatusCode::NoSuchFile) => return Ok(Vec::new()),
+            Err(e) => return Err(e),
+        };
+        let mut found: Vec<(Option<u32>, String)> = read
+            .filter(|e| stands_in_for(&e.file_name()) == Some(name))
+            .map(|e| (e.metadata().mtime, self.full(&e.file_name())))
+            .collect();
+        found.sort_by(|a, b| b.cmp(a));
+        Ok(found.into_iter().map(|(_, path)| path).collect())
+    }
+
+    /// A file's content, or `None` if it isn't there.
+    async fn read(&self, full: &str) -> Result<Option<Vec<u8>>, BackendError> {
+        match self.sftp.read(full).await {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(e) if is_status(&e, StatusCode::NoSuchFile) => Ok(None),
+            Err(e) => Err(other(e)),
+        }
+    }
+
+    async fn in_place(&self, full: &str) -> bool {
+        self.sftp.try_exists(full).await.unwrap_or(false)
+    }
+
+    /// Whatever can't be removed stays behind.
+    async fn remove_all(&self, files: Vec<String>) {
+        for file in files {
+            let _ = self.sftp.remove_file(file).await;
+        }
+    }
+
     /// Create a folder and its parents; existing ones are fine.
     async fn ensure_dir(&self, path: &str) -> Result<(), SftpError> {
         if path.is_empty() {
@@ -165,20 +257,32 @@ impl Backend for SftpBackend {
         crate::runtime().block_on(async {
             match self.sftp.read_dir(full).await {
                 Ok(read) => {
-                    let mut out: Vec<Entry> = read
-                        .filter(|e| {
-                            let n = e.file_name();
-                            !n.starts_with('.')
-                        })
-                        .map(|e| {
-                            let m = e.metadata();
-                            Entry {
-                                name: e.file_name(),
-                                size: m.size.unwrap_or(0),
-                                is_dir: m.is_dir(),
-                            }
-                        })
-                        .collect();
+                    let mut out: Vec<Entry> = Vec::new();
+                    let mut old: Vec<(Option<u32>, Entry)> = Vec::new();
+                    for e in read {
+                        let m = e.metadata();
+                        let mut entry = Entry {
+                            name: e.file_name(),
+                            size: m.size.unwrap_or(0),
+                            is_dir: m.is_dir(),
+                        };
+                        if !entry.name.starts_with('.') {
+                            out.push(entry);
+                        } else if let Some(name) =
+                            stands_in_for(&entry.name).filter(|_| dir.trim_matches('/').is_empty())
+                        {
+                            entry.name = name.to_string();
+                            old.push((m.mtime, entry));
+                        }
+                    }
+                    // Listed under its real name while that is missing, as
+                    // reading it works too.
+                    old.sort_by_key(|(written, _)| std::cmp::Reverse(*written));
+                    for (_, entry) in old {
+                        if out.iter().all(|e| e.name != entry.name) {
+                            out.push(entry);
+                        }
+                    }
                     out.sort_by(|a, b| a.name.cmp(&b.name));
                     Ok(out)
                 }
@@ -190,14 +294,30 @@ impl Backend for SftpBackend {
 
     fn get(&self, path: &str) -> Result<Vec<u8>, BackendError> {
         let full = self.full(path);
+        let not_found = || BackendError::NotFound(path.to_string());
         crate::runtime().block_on(async {
-            self.sftp.read(full).await.map_err(|e| {
-                if is_status(&e, StatusCode::NoSuchFile) {
-                    BackendError::NotFound(path.to_string())
-                } else {
-                    other(e)
+            if !is_replaced(path) {
+                return self.read(&full).await?.ok_or_else(not_found);
+            }
+            // The old vault file when the new one is not in its place, then
+            // the new one again, in case it got there in between.
+            let mut none_aside = false;
+            for _ in 0..5 {
+                if let Some(bytes) = self.read(&full).await? {
+                    return Ok(bytes);
                 }
-            })
+                if none_aside {
+                    return Err(not_found());
+                }
+                let aside = self.set_aside(path).await.map_err(other)?;
+                none_aside = aside.is_empty();
+                for old in aside {
+                    if let Some(bytes) = self.read(&old).await? {
+                        return Ok(bytes);
+                    }
+                }
+            }
+            Err(other(format!("{path} is being replaced; try again")))
         })
     }
 
@@ -209,30 +329,12 @@ impl Backend for SftpBackend {
                     .await
                     .map_err(|e| other(format!("mkdir {parent}: {e}")))?;
             }
-            if self.sftp.try_exists(full.clone()).await.map_err(other)? {
+            if self.sftp.try_exists(full.clone()).await.map_err(other)?
+                || is_replaced(path) && !self.set_aside(path).await.map_err(other)?.is_empty()
+            {
                 return Err(BackendError::AlreadyExists(path.to_string()));
             }
-            let (dir, name) = full.rsplit_once('/').unwrap_or(("", full.as_str()));
-            let tmp = if dir.is_empty() {
-                format!(".{name}.tmp-{}", std::process::id())
-            } else {
-                format!("{dir}/.{name}.tmp-{}", std::process::id())
-            };
-            // The crate's `write` opens without CREATE; open the file ourselves.
-            let mut file = self
-                .sftp
-                .open_with_flags(
-                    tmp.clone(),
-                    OpenFlags::CREATE | OpenFlags::TRUNCATE | OpenFlags::WRITE,
-                )
-                .await
-                .map_err(|e| other(format!("create {tmp}: {e}")))?;
-            file.write_all(bytes)
-                .await
-                .map_err(|e| other(format!("write {tmp}: {e}")))?;
-            file.close()
-                .await
-                .map_err(|e| other(format!("close {tmp}: {e}")))?;
+            let tmp = self.write_beside(&full, bytes).await?;
             // SFTP's rename refuses to replace an existing file, which is
             // exactly the "create new" we need.
             match self.sftp.rename(tmp.clone(), full.clone()).await {
@@ -249,9 +351,56 @@ impl Backend for SftpBackend {
         })
     }
 
+    /// The new file is written whole beside the old one first, so a full
+    /// disk or a lost connection leaves the old one as it was. Most servers
+    /// won't rename over a file, so the old one steps aside for the moment
+    /// that takes. It keeps a name that `get` and `list` know: if this stops
+    /// right there, every device goes on with the old file.
+    ///
+    /// Another device can be doing the same at this moment. So that a vault
+    /// file is left whatever happens, one that was set aside is deleted only
+    /// by who knows of a later one: a file that was in place after it.
+    fn replace(&self, path: &str, bytes: &[u8]) -> Result<(), BackendError> {
+        let full = self.full(path);
+        if !is_replaced(path) {
+            return Err(BackendError::Other(format!("{path} is never replaced")));
+        }
+        crate::runtime().block_on(async {
+            // Whatever is in place from here on is later than these.
+            let mut outdated = self.set_aside(path).await.map_err(other)?;
+            let tmp = self.write_beside(&full, bytes).await?;
+            if self.sftp.rename(tmp.clone(), full.clone()).await.is_err() {
+                // Cleared first, so that no reader takes one of them for the
+                // one set aside now.
+                if self.in_place(&full).await {
+                    self.remove_all(std::mem::take(&mut outdated)).await;
+                }
+                let old = beside(&full, &format!("{REPLACED}{:016x}", rand::random::<u64>()));
+                // This fails when another device has just set it aside. Then
+                // the new one can go straight in.
+                let _ = self.sftp.rename(full.clone(), old.clone()).await;
+                if let Err(e) = self.sftp.rename(tmp.clone(), full.clone()).await {
+                    let back = self.sftp.rename(old.clone(), full.clone()).await;
+                    if back.is_err() && self.in_place(&full).await {
+                        self.remove_all(vec![old]).await;
+                    }
+                    self.remove_all(vec![tmp]).await;
+                    return Err(other(format!("replace {full}: {e}")));
+                }
+                outdated.push(old);
+            }
+            self.remove_all(outdated).await;
+            Ok(())
+        })
+    }
+
     fn delete(&self, path: &str) -> Result<(), BackendError> {
         let full = self.full(path);
         crate::runtime().block_on(async {
+            if is_replaced(path) {
+                self.remove_all(self.set_aside(path).await.map_err(other)?)
+                    .await;
+            }
             match self.sftp.remove_file(full.clone()).await {
                 Ok(()) => Ok(()),
                 Err(e) if is_status(&e, StatusCode::NoSuchFile) => Ok(()),
@@ -270,6 +419,7 @@ mod tests {
     use super::*;
     use crate::connect::AuthMethod;
     use crate::endpoint::Endpoint;
+    use crate::files::fake_server::FakeServer;
     use promptly_term::TermSize;
     use promptly_vault::{KdfParams, Vault};
     use std::sync::Mutex;
@@ -306,6 +456,163 @@ mod tests {
             },
             TermSize::default(),
         ))
+    }
+
+    /// A device's connection to a server in memory.
+    fn device(server: &FakeServer) -> SftpBackend {
+        SftpBackend {
+            _connection: None,
+            sftp: crate::runtime().block_on(server.session()),
+            root: "/vault".into(),
+        }
+    }
+
+    fn vault_server() -> FakeServer {
+        let server = FakeServer::new(1000, &[1000]);
+        server.folder("/vault", 1000, 1000);
+        device(&server).put_new("vault.json", b"old").unwrap();
+        server
+    }
+
+    #[test]
+    fn replacing_the_vault_file_keeps_the_old_one_until_the_new_one_is_there() {
+        let server = vault_server();
+        let b = device(&server);
+        b.replace("vault.json", b"new").unwrap();
+        assert_eq!(b.get("vault.json").unwrap(), b"new");
+        assert_eq!(server.paths(), ["/vault", "/vault/vault.json"]);
+
+        // A full disk: the write fails and nothing else has changed.
+        server.0.lock().unwrap().full = true;
+        assert!(b.replace("vault.json", b"newer").is_err());
+        assert_eq!(b.get("vault.json").unwrap(), b"new");
+        assert_eq!(server.paths(), ["/vault", "/vault/vault.json"]);
+    }
+
+    #[test]
+    fn two_devices_never_write_to_one_temporary_file() {
+        let server = vault_server();
+        let (one, other) = (device(&server), device(&server));
+        crate::runtime().block_on(async {
+            let first = one
+                .write_beside("/vault/vault.json", b"the longer one")
+                .await
+                .unwrap();
+            let second = other
+                .write_beside("/vault/vault.json", b"short")
+                .await
+                .unwrap();
+            assert_ne!(first, second);
+            assert_eq!(one.sftp.read(first).await.unwrap(), b"the longer one");
+            assert_eq!(one.sftp.read(second).await.unwrap(), b"short");
+        });
+    }
+
+    #[test]
+    fn a_connection_lost_at_any_point_of_the_swap_leaves_a_vault_file() {
+        let mut stood_in = false;
+        for steps in 0..10 {
+            let server = vault_server();
+            server.0.lock().unwrap().changes_left = Some(steps);
+            let result = device(&server).replace("vault.json", b"new");
+            server.0.lock().unwrap().changes_left = None;
+
+            let b = device(&server);
+            let now = b.get("vault.json").expect("never none");
+            assert!(now == b"old" || now == b"new", "after {steps} steps");
+            assert!(result.is_err() || now == b"new", "after {steps} steps");
+            stood_in |= !server.paths().contains(&"/vault/vault.json".to_string());
+            let listed = b.list("").unwrap();
+            assert_eq!(listed.len(), 1, "after {steps} steps: {listed:?}");
+            assert_eq!(listed[0].name, "vault.json");
+            assert!(matches!(
+                b.put_new("vault.json", b"another vault"),
+                Err(BackendError::AlreadyExists(_))
+            ));
+
+            // The next change goes through, and tidies up.
+            b.replace("vault.json", b"newest").unwrap();
+            assert_eq!(b.get("vault.json").unwrap(), b"newest");
+            assert!(
+                server.paths().iter().all(|p| !p.contains(REPLACED)),
+                "{:?}",
+                server.paths()
+            );
+        }
+        assert!(stood_in, "one of them stopped with the old file aside");
+    }
+
+    /// The vault file, or one that stands in for it.
+    fn a_vault_file(path: &String) -> bool {
+        path == "/vault/vault.json" || path.starts_with("/vault/.vault.json.replaced-")
+    }
+
+    #[test]
+    fn two_devices_replacing_it_at_once_always_leave_a_vault_file() {
+        use crate::files::fake_server::Turns;
+        // Every order in which their renames and removals can come, also
+        // beside a file left by a change that never finished.
+        for order in 0..1usize << 9 {
+            let server = vault_server();
+            if order & 1 == 1 {
+                server.file("/vault/.vault.json.replaced-0", "older", 1000, 1000, 0o644);
+            }
+            let turns = Turns::new((1..9).map(|bit| order >> bit & 1));
+            let results = std::thread::scope(|s| {
+                [(0, "first"), (1, "second")]
+                    .map(|(who, text)| {
+                        let (server, turns) = (server.taking_turns(who, &turns), turns.clone());
+                        s.spawn(move || {
+                            let result = device(&server).replace("vault.json", text.as_bytes());
+                            turns.done(who);
+                            (result.is_ok(), text)
+                        })
+                    })
+                    .map(|device| device.join().unwrap())
+            });
+
+            let history = std::mem::take(&mut server.0.lock().unwrap().history);
+            for (step, paths) in history.iter().enumerate() {
+                assert!(
+                    paths.iter().any(a_vault_file),
+                    "{order:b}, {step}: {history:#?}"
+                );
+            }
+            assert_eq!(server.paths(), ["/vault", "/vault/vault.json"]);
+            let (now, ..) = server.at("/vault/vault.json");
+            assert!(
+                results.contains(&(true, now.as_str())),
+                "{order:b}: {now}, {results:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_last_vault_file_set_aside_is_the_one_that_counts() {
+        let server = vault_server();
+        server.file("/vault/.vault.json.replaced-2", "older", 1000, 1000, 0o644);
+        server.file("/vault/.vault.json.replaced-1", "newer", 1000, 1000, 0o644);
+        let b = device(&server);
+        assert_eq!(b.get("vault.json").unwrap(), b"old", "the one in place");
+        server.0.lock().unwrap().nodes.remove("/vault/vault.json");
+        assert_eq!(b.get("vault.json").unwrap(), b"newer");
+        assert_eq!(b.list("").unwrap().len(), 1);
+        b.replace("vault.json", b"newest").unwrap();
+        assert_eq!(server.paths(), ["/vault", "/vault/vault.json"]);
+        assert_eq!(b.get("vault.json").unwrap(), b"newest");
+    }
+
+    #[test]
+    fn a_deleted_vault_file_stays_gone() {
+        let server = vault_server();
+        server.file("/vault/.vault.json.replaced-1", "older", 1000, 1000, 0o644);
+        let b = device(&server);
+        b.delete("vault.json").unwrap();
+        assert!(matches!(
+            b.get("vault.json"),
+            Err(BackendError::NotFound(_))
+        ));
+        assert!(b.list("").unwrap().is_empty());
     }
 
     /// A server with SFTP that knows no more than where it is. Returns its
@@ -460,6 +767,9 @@ mod tests {
         b.delete("devices/aa/000001.seg").unwrap();
         b.delete("devices/aa/000001.seg").unwrap();
         assert_eq!(b.list("devices/aa").unwrap().len(), 1);
+        b.replace("vault.json", b"{\"new\":1}").unwrap();
+        assert_eq!(b.get("vault.json").unwrap(), b"{\"new\":1}");
+        assert_eq!(b.list("").unwrap().len(), 2);
         b.delete("devices/aa/000002.seg").unwrap();
         b.delete("devices/aa").unwrap();
         b.delete("devices").unwrap();

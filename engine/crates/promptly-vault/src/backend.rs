@@ -40,12 +40,10 @@ pub trait Backend: Send + Sync {
     fn delete(&self, path: &str) -> Result<(), BackendError>;
 
     /// Put a whole new version of a file in place of the old one. Only the
-    /// manifest is ever replaced, on a key change. Without a way to swap it
-    /// in one step, the old one goes first, so for a moment there is none.
-    fn replace(&self, path: &str, bytes: &[u8]) -> Result<(), BackendError> {
-        self.delete(path)?;
-        self.put_new(path, bytes)
-    }
+    /// manifest is ever replaced, on a key change. Whatever goes wrong, the
+    /// old one or the new one can be read afterwards: with neither, no
+    /// device could sync.
+    fn replace(&self, path: &str, bytes: &[u8]) -> Result<(), BackendError>;
 }
 
 /// A folder on this machine.
@@ -149,13 +147,7 @@ impl Backend for LocalFolder {
         }
         // Write beside the target and link it into place, so a reader never
         // sees half a file.
-        let tmp = p.with_file_name(format!(
-            ".{}.tmp-{}",
-            p.file_name()
-                .map(|n| n.to_string_lossy())
-                .unwrap_or_default(),
-            std::process::id()
-        ));
+        let tmp = beside(&p);
         std::fs::write(&tmp, bytes).map_err(|e| BackendError::Io(tmp.display().to_string(), e))?;
         let result = place_new(&tmp, &p, bytes, true);
         let _ = std::fs::remove_file(&tmp);
@@ -183,13 +175,7 @@ impl Backend for LocalFolder {
     /// finds one whole file, old or new.
     fn replace(&self, path: &str, bytes: &[u8]) -> Result<(), BackendError> {
         let p = self.resolve(path)?;
-        let tmp = p.with_file_name(format!(
-            ".{}.tmp-{}",
-            p.file_name()
-                .map(|n| n.to_string_lossy())
-                .unwrap_or_default(),
-            std::process::id()
-        ));
+        let tmp = beside(&p);
         let write = || -> std::io::Result<()> {
             use std::io::Write;
             let mut f = std::fs::File::create(&tmp)?;
@@ -202,6 +188,13 @@ impl Backend for LocalFolder {
             BackendError::Io(p.display().to_string(), e)
         })
     }
+}
+
+/// A temporary name beside `target`, new each time: on a shared folder
+/// another device can be writing the same file at this moment.
+fn beside(target: &Path) -> PathBuf {
+    let name = target.file_name().unwrap_or_default().to_string_lossy();
+    target.with_file_name(format!(".{name}.tmp-{:016x}", rand::random::<u64>()))
 }
 
 /// Put the file written at `tmp` in place at `target`, never replacing a
@@ -407,6 +400,29 @@ mod tests {
             "no temp files left"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // Windows refuses to rename over a file that is being read just then.
+    #[cfg(unix)]
+    #[test]
+    fn two_writers_replacing_one_file_each_leave_a_whole_one() {
+        let dir = temp();
+        let long = vec![b'a'; 200_000];
+        LocalFolder::new(&dir).put_new("vault.json", b"b").unwrap();
+        std::thread::scope(|s| {
+            for bytes in [&long[..], b"b"] {
+                let b = LocalFolder::new(&dir);
+                s.spawn(move || {
+                    for _ in 0..50 {
+                        b.replace("vault.json", bytes).unwrap();
+                        let now = b.get("vault.json").unwrap();
+                        assert!(now == b"b" || now.len() == 200_000, "{}", now.len());
+                    }
+                });
+            }
+        });
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
