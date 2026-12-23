@@ -353,20 +353,24 @@ impl Emulator {
         None
     }
 
+    /// The cell before this one in its line of text, which may start rows
+    /// further up.
     fn cell_before(&self, at: Point) -> Option<Point> {
         if at.column.0 > 0 {
             Some(Point::new(at.line, at.column - 1))
         } else {
-            (at.line > self.term.topmost_line())
+            (at.line > self.term.topmost_line() && self.wraps(at.line - 1))
                 .then(|| Point::new(at.line - 1, self.term.last_column()))
         }
     }
 
+    /// The cell after this one in its line of text.
     fn cell_after(&self, at: Point) -> Option<Point> {
         if at.column < self.term.last_column() {
             Some(Point::new(at.line, at.column + 1))
         } else {
-            (at.line < self.term.bottommost_line()).then(|| Point::new(at.line + 1, Column(0)))
+            (at.line < self.term.bottommost_line() && self.wraps(at.line))
+                .then(|| Point::new(at.line + 1, Column(0)))
         }
     }
 
@@ -1438,6 +1442,18 @@ mod tests {
         assert_eq!(e.link_at(3, 0).map(|l| l.hidden), Some(true));
         e.feed(b"\x1b[2J\x1b[Hhttps://trusted.example\x1b[8m@evil.example/\x1b[28m");
         assert_eq!(e.link_at(3, 0).map(|l| l.hidden), Some(true));
+    }
+
+    #[test]
+    fn a_hyperlink_ends_where_the_program_ends_the_line() {
+        // The same link on two rows, the first one full to its edge.
+        let url = "https://example.com/";
+        let mut e = Emulator::new(TermSize::new(url.len() as u16, 5), Palette::promptly_dark());
+        let marked = format!("\x1b]8;id=1;{url}\x1b\\{url}\x1b]8;;\x1b\\");
+        e.feed(format!("{marked}\r\n{marked}").as_bytes());
+        for line in [0, 1] {
+            assert_eq!(e.link_at(3, line).map(|l| l.hidden), Some(false));
+        }
     }
 
     #[test]
