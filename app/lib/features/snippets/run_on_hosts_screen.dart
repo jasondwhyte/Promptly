@@ -1,3 +1,5 @@
+import 'dart:collection';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -26,6 +28,8 @@ class RunOnHostsScreen extends ConsumerStatefulWidget {
 }
 
 class _HostResult {
+  /// Not started yet: other hosts go first.
+  bool waiting = true;
   bool running = true;
   SshExecResult? result;
 
@@ -34,6 +38,10 @@ class _HostResult {
 }
 
 class _RunOnHostsScreenState extends ConsumerState<RunOnHostsScreen> {
+  /// How many hosts run at once; the others wait their turn. Each is a
+  /// login, which takes work here and holds a connection open.
+  static const _atOnce = 8;
+
   final Set<String> _selected = {};
   final Map<String, _HostResult> _results = {};
   String? _command;
@@ -47,11 +55,12 @@ class _RunOnHostsScreenState extends ConsumerState<RunOnHostsScreen> {
     if (values == null || !mounted) return;
     final command = snippet.render(values);
     final hosts = [for (final h in ref.read(hostsProvider)) if (_selected.contains(h.id)) h];
-    // One check for the whole run, before any key is used.
     final manager = ref.read(sessionManagerProvider.notifier);
     final theme = terminalThemeFor(ref, context);
-    final usesKey = hosts.any((h) {
-      final r = manager.requestFor(h, theme: theme).request;
+    final plans = Queue.of([for (final h in hosts) (h.id, manager.requestFor(h, theme: theme))]);
+    // One check for the whole run, before any key is used.
+    final usesKey = plans.any((p) {
+      final r = p.$2.request;
       return r != null && (r.privateKey != null || r.jumps.any((j) => j.privateKey != null));
     });
     if (usesKey && !await ref.read(appLockProvider.notifier).unlockKeys()) return;
@@ -63,30 +72,43 @@ class _RunOnHostsScreenState extends ConsumerState<RunOnHostsScreen> {
         _results[h.id] = _HostResult();
       }
     });
-    for (final h in hosts) {
-      _runOne(h, command);
+    final engine = ref.read(engineProvider);
+    // Every host gets its turn, also when this screen is left meanwhile.
+    Future<void> takeTurns() async {
+      while (plans.isNotEmpty) {
+        final (id, plan) = plans.removeFirst();
+        await _runOne(engine, _results[id]!, plan, command);
+      }
+    }
+
+    for (var i = 0; i < _atOnce; i++) {
+      takeTurns();
     }
   }
 
-  Future<void> _runOne(Host host, String command) async {
-    final manager = ref.read(sessionManagerProvider.notifier);
-    final plan = manager.requestFor(host, theme: terminalThemeFor(ref, context));
-    final slot = _results[host.id]!;
-    if (plan.request == null) {
-      setState(() {
-        slot.running = false;
+  Future<void> _runOne(
+    Engine engine,
+    _HostResult slot,
+    ({SshConnectRequest? request, String? problem}) plan,
+    String command,
+  ) async {
+    void show(VoidCallback change) => mounted ? setState(change) : change();
+    final request = plan.request;
+    if (request == null) {
+      show(() {
+        slot.waiting = slot.running = false;
         slot.problem = plan.problem ?? 'This host cannot be used.';
       });
       return;
     }
+    show(() => slot.waiting = false);
     SshExecResult result;
     try {
-      result = await ref.read(engineProvider).sshExec(plan.request!, command, 60);
+      result = await engine.sshExec(request, command, 60);
     } catch (e) {
       result = SshExecResult(output: '', exitCode: null, timedOut: false, error: e is String ? e : e.toString());
     }
-    if (!mounted) return;
-    setState(() {
+    show(() {
       slot.running = false;
       slot.result = result;
     });
@@ -211,7 +233,10 @@ class _ResultCard extends StatelessWidget {
     final r = result.result;
     final String status;
     final Color statusColor;
-    if (result.running) {
+    if (result.waiting) {
+      status = 'Waiting for its turn…';
+      statusColor = t.muted;
+    } else if (result.running) {
       status = 'Running…';
       statusColor = t.muted;
     } else if (result.problem != null) {
@@ -242,7 +267,9 @@ class _ResultCard extends StatelessWidget {
         children: [
           Row(
             children: [
-              if (result.running)
+              if (result.waiting)
+                Icon(Icons.schedule, size: 14, color: statusColor)
+              else if (result.running)
                 SizedBox(width: 12, height: 12, child: CircularProgressIndicator(strokeWidth: 1.5, color: t.muted))
               else
                 Icon(

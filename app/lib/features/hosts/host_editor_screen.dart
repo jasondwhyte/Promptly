@@ -1,8 +1,11 @@
+import 'dart:convert';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../core/engine/engine.dart';
+import '../../core/engine/records.dart';
 import '../../core/theme/theme.dart';
 import '../../core/theme/tokens.dart';
 import '../lock/app_lock.dart';
@@ -46,6 +49,10 @@ class HostEditorScreen extends ConsumerStatefulWidget {
 class _HostEditorScreenState extends ConsumerState<HostEditorScreen> {
   final _form = GlobalKey<FormState>();
   late final Host _original;
+
+  /// What the form described before anything on it changed. Saving compares
+  /// with this, to leave alone what the person did not touch.
+  late final Host _opened;
   late final TextEditingController _label;
   late final TextEditingController _hostname;
   late final TextEditingController _port;
@@ -116,6 +123,7 @@ class _HostEditorScreenState extends ConsumerState<HostEditorScreen> {
     _color = _original.color;
     _favourite = _original.favourite;
     _localOnly = _original.sync == 'local_only';
+    _opened = _formHost(_original.auth);
   }
 
   @override
@@ -241,6 +249,16 @@ class _HostEditorScreenState extends ConsumerState<HostEditorScreen> {
   void _save() {
     if (!(_form.currentState?.validate() ?? false)) return;
     final engine = ref.read(engineProvider);
+    final hosts = ref.read(hostsProvider.notifier);
+    // The host as it is now: sync may have changed it while the form was open.
+    final Host? now;
+    try {
+      now = hosts.current(_original.id);
+    } catch (e) {
+      setState(() => _error = 'Could not read the saved host, so nothing was changed: $e');
+      return;
+    }
+    final savedAuth = (now ?? _original).auth;
 
     HostAuth auth;
     // A password to remember, saved after the host: the host says first
@@ -254,13 +272,13 @@ class _HostEditorScreenState extends ConsumerState<HostEditorScreen> {
         }
         auth = HostAuth(kind: AuthKind.identity, identityId: _identityId);
       case _AuthChoice.password:
-        final secretId = _original.auth.passwordSecretId ?? newRecordId();
         // A typed password is always saved; left empty, a saved one is kept.
         if (_password.text.isNotEmpty) {
+          final secretId = savedAuth.passwordSecretId ?? newRecordId();
           newSecret = (secretId, _password.text);
           auth = HostAuth(kind: AuthKind.password, passwordSecretId: secretId);
         } else if (_hasSavedPassword) {
-          auth = HostAuth(kind: AuthKind.password, passwordSecretId: secretId);
+          auth = HostAuth(kind: AuthKind.password, passwordSecretId: _original.auth.passwordSecretId);
         } else {
           auth = const HostAuth(kind: AuthKind.password);
         }
@@ -272,11 +290,14 @@ class _HostEditorScreenState extends ConsumerState<HostEditorScreen> {
         auth = const HostAuth(kind: AuthKind.none);
     }
 
+    // A way to sign in that was not touched here stays as it is now.
+    if (newSecret == null && jsonEncode(auth.toJson()) == jsonEncode(_original.auth.toJson())) auth = savedAuth;
+
     // A saved password the host no longer uses: forgotten on the form, or
     // another way to sign in was picked. It goes before the host stops
     // pointing at it, so a host kept on this device never lets it sync in
     // between. Should the host then not save, the password is put back.
-    final oldSecretId = _original.auth.passwordSecretId;
+    final oldSecretId = savedAuth.passwordSecretId;
     String? retired;
     if (oldSecretId != null && auth.passwordSecretId != oldSecretId) {
       try {
@@ -294,8 +315,15 @@ class _HostEditorScreenState extends ConsumerState<HostEditorScreen> {
       }
     }
 
-    final host = _formHost(auth);
-    final hosts = ref.read(hostsProvider.notifier);
+    final merged = mergeEdit(
+      opened: _opened.toJson(),
+      edited: _formHost(auth).toJson(),
+      now: now?.toJson(),
+      deep: const {'env'},
+    );
+    // Only there for older apps: it follows from the label.
+    merged.remove('production');
+    final host = Host.fromJson(merged).copyWith(auth: auth);
     try {
       hosts.save(host);
     } catch (e) {
@@ -313,7 +341,7 @@ class _HostEditorScreenState extends ConsumerState<HostEditorScreen> {
       } catch (e) {
         // Saved without it, so the host never points at a password that is not there.
         try {
-          hosts.save(host.copyWith(auth: _original.auth.kind == AuthKind.password ? _original.auth : const HostAuth(kind: AuthKind.password)));
+          hosts.save(host.copyWith(auth: savedAuth.kind == AuthKind.password ? savedAuth : const HostAuth(kind: AuthKind.password)));
         } catch (_) {}
         setState(() => _error = 'Could not save the password: $e');
         return;
@@ -438,6 +466,12 @@ class _HostEditorScreenState extends ConsumerState<HostEditorScreen> {
             ],
           ),
         ),
+        // Under the Save button, where it is seen however long the form is.
+        if (_error != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
+            child: Text(_error!, style: TextStyle(color: t.danger)),
+          ),
         Expanded(
           child: Form(
             key: _form,
@@ -924,10 +958,6 @@ class _HostEditorScreenState extends ConsumerState<HostEditorScreen> {
                     ),
                   ],
                 ),
-                if (_error != null) ...[
-                  const SizedBox(height: 16),
-                  Text(_error!, style: TextStyle(color: t.danger)),
-                ],
                 if (!_isNew) ...[
                   const SizedBox(height: 24),
                   OutlinedButton.icon(

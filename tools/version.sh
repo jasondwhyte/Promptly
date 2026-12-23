@@ -3,6 +3,7 @@
 #
 #   tools/version.sh 1.0.1          # build number goes up by one
 #   tools/version.sh 1.0.1 7        # build number set to 7
+#   tools/version.sh --check 1.0.1  # only say whether it is that everywhere
 #
 # Touches app/pubspec.yaml (version: X.Y.Z+N), app/lib/core/version.dart,
 # the engine's workspace version, and the Linux AppStream release entry.
@@ -11,9 +12,26 @@
 # never go down.
 set -euo pipefail
 
+CHECK=
+if [ "${1:-}" = --check ]; then CHECK=1; shift; fi
 VERSION="${1:-}"
-[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "usage: $0 X.Y.Z [build]" >&2; exit 1; }
+[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "usage: $0 [--check] X.Y.Z [build]" >&2; exit 1; }
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+if [ -n "$CHECK" ]; then
+  ESCAPED="${VERSION//./\\.}"
+  missing=0
+  has() { grep -qE "$2" "$ROOT/$1" || { echo "$1 is not at version $VERSION." >&2; missing=1; }; }
+  has app/pubspec.yaml "^version: $ESCAPED\+[0-9]+$"
+  has app/lib/core/version.dart "^const appVersion = '$ESCAPED';$"
+  has engine/Cargo.toml "^version = \"$ESCAPED\"$"
+  has app/linux/dev.promptly.promptly.metainfo.xml "release version=\"$ESCAPED\""
+  has CHANGELOG.md "^## $ESCAPED( |$)"
+  if [ "$missing" = 1 ]; then
+    echo "Run 'make version V=$VERSION', write its section in CHANGELOG.md, commit, and tag that commit." >&2
+  fi
+  exit "$missing"
+fi
 
 CURRENT_BUILD="$(sed -nE 's/^version: [0-9.]+\+([0-9]+)$/\1/p' "$ROOT/app/pubspec.yaml")"
 BUILD="${2:-$((CURRENT_BUILD + 1))}"
