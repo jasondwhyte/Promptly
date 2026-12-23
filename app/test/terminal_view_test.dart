@@ -195,7 +195,7 @@ class RecordingEngine implements Engine {
   @override
   void secretDelete(String id) {}
   @override
-  GeneratedKey keyGenerate(SshKeyKind kind, String comment) => throw UnimplementedError();
+  Future<GeneratedKey> keyGenerate(SshKeyKind kind, String comment) => throw UnimplementedError();
   @override
   KeyInfo keyInspect(String privateKey, String? passphrase) => throw UnimplementedError();
   @override

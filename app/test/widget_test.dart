@@ -623,6 +623,8 @@ class FakeEngine implements Engine {
   }
   @override
   String? secretGet(String id) => secrets[id];
+  /// Holds a key being generated until it completes.
+  Completer<void>? generating;
   Object? failSecretDelete;
   @override
   void secretDelete(String id) {
@@ -632,8 +634,9 @@ class FakeEngine implements Engine {
     writes.add('delete secret');
   }
   @override
-  GeneratedKey keyGenerate(SshKeyKind kind, String comment) {
+  Future<GeneratedKey> keyGenerate(SshKeyKind kind, String comment) async {
     generated++;
+    await generating?.future;
     return GeneratedKey(
       kind: 'ed25519',
       privateOpenssh: '-----BEGIN OPENSSH PRIVATE KEY-----\nfake$generated\n-----END OPENSSH PRIVATE KEY-----',
@@ -1558,6 +1561,44 @@ void main() {
     expect(engine.secrets.values.first, contains('OPENSSH PRIVATE KEY'));
     expect(engine.secrets.keys.first, matches(RegExp(r'^[0-9a-f-]{36}$')), reason: 'secret ids are UUIDs');
     expect(find.text('laptop'), findsOneWidget);
+  });
+
+  testWidgets('generating an RSA key takes its time without holding the app up', (tester) async {
+    final engine = FakeEngine();
+    await tester.pumpWidget(app(engine));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Keys').first);
+    await tester.pumpAndSettle();
+    Future<void> start(String label) async {
+      engine.generating = Completer();
+      await tester.tap(find.byKey(const Key('keys-generate')));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byKey(const Key('key-label')), label);
+      await tester.tap(find.text('RSA 4096'));
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('key-generate-ok')));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.byKey(const Key('key-generating')), findsOneWidget);
+    }
+
+    await start('old-server');
+    // Going back doesn't lose track of it.
+    await tester.binding.handlePopRoute();
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.byKey(const Key('key-generating')), findsOneWidget);
+    engine.generating!.complete();
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('key-generating')), findsNothing);
+    expect(find.text('Generated old-server.'), findsOneWidget);
+    expect(find.text('old-server'), findsOneWidget);
+
+    await start('another');
+    engine.generating!.completeError('no luck');
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('key-generating')), findsNothing);
+    expect(find.text('another'), findsNothing);
+    expect(engine.records['identities'], hasLength(1));
   });
 
   testWidgets('the sessions list shows a live thumbnail and a summary', (tester) async {

@@ -22,14 +22,39 @@ class KeysScreen extends ConsumerWidget {
       builder: (_) => const _GenerateDialog(),
     );
     if (result == null || !context.mounted) return;
+    // Kept in front, so that nobody starts a second one or leaves meanwhile.
+    final navigator = Navigator.of(context, rootNavigator: true);
+    final waiting = DialogRoute<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => const PopScope(
+        canPop: false,
+        child: AlertDialog(
+          key: Key('key-generating'),
+          content: Row(
+            children: [
+              SizedBox.square(dimension: 24, child: CircularProgressIndicator(strokeWidth: 3)),
+              SizedBox(width: 20),
+              Expanded(child: Text('Generating the key. This can take a few seconds.')),
+            ],
+          ),
+        ),
+      ),
+    );
+    // The other kinds are there at once.
+    final slow = result.kind == SshKeyKind.rsa4096;
+    if (slow) navigator.push(waiting);
+    String said;
     try {
-      ref
+      await ref
           .read(identitiesProvider.notifier)
           .generate(label: result.label, kind: result.kind, localOnly: result.localOnly);
-      notYet(context, 'Generated ${result.label}.');
+      said = 'Generated ${result.label}.';
     } catch (e) {
-      notYet(context, 'Could not generate a key: $e');
+      said = 'Could not generate a key: $e';
     }
+    if (slow && navigator.mounted) navigator.removeRoute(waiting);
+    if (context.mounted) notYet(context, said);
   }
 
   Future<void> _import(BuildContext context, WidgetRef ref) async {
