@@ -20,6 +20,7 @@ import '../features/shell/shell_scaffold.dart';
 import '../features/snippets/run_on_hosts_screen.dart';
 import '../features/snippets/snippet_editor_screen.dart';
 import '../features/snippets/snippets_screen.dart';
+import '../features/workspace/workspace.dart';
 
 final _rootKey = GlobalKey<NavigatorState>(debugLabel: 'root');
 
@@ -55,7 +56,7 @@ final routerProvider = Provider<GoRouter>((ref) {
               ],
             ),
           ]),
-          StatefulShellBranch(routes: [
+          StatefulShellBranch(navigatorKey: sessionsNavigatorKey, routes: [
             GoRoute(
               path: '/sessions',
               builder: (_, _) => const SessionsRoot(),

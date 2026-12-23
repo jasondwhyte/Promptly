@@ -173,6 +173,9 @@ pub struct SshEvent {
     pub error_title: Option<String>,
     /// For `Failed`: one line on what to try.
     pub error_hint: Option<String>,
+    /// For `Failed`: the same connection may work a little later, so a
+    /// dropped session can try again by itself.
+    pub may_pass: bool,
 }
 
 impl SshEvent {
@@ -190,6 +193,7 @@ impl SshEvent {
             error: None,
             error_title: None,
             error_hint: None,
+            may_pass: false,
         }
     }
 }
@@ -358,6 +362,7 @@ pub fn ssh_connect_events(attempt_id: u32, sink: StreamSink<SshEvent>) -> anyhow
                 e.error = Some(err.to_string());
                 e.error_title = Some(plain.title);
                 e.error_hint = Some(plain.hint);
+                e.may_pass = err.may_pass();
                 attempt.emit(e);
             }
         }
@@ -478,7 +483,10 @@ pub struct SshExecResult {
 /// Connect with the request's stored login, run `command` without a
 /// terminal, and return what it printed. Unattended: a host key not yet
 /// trusted, or a login that needs typing, is an error that says what to do.
-pub fn ssh_exec(
+///
+/// Async, like the other unattended run below: waiting for a slow host then
+/// takes none of the few threads that every other call from the app needs.
+pub async fn ssh_exec(
     mut request: SshConnectRequest,
     command: String,
     timeout_seconds: u32,
@@ -488,7 +496,9 @@ pub fn ssh_exec(
         &command,
         timeout_seconds,
         "run snippets on it",
-    ) {
+    )
+    .await
+    {
         Ok(out) => SshExecResult {
             output: out.output,
             exit_code: out.exit_code,
@@ -508,12 +518,12 @@ pub fn ssh_exec(
 /// `ssh-copy-id` does, over the request's login: `~/.ssh` and the file are
 /// made owner-only if missing, and a key already there is not added
 /// twice. Returns what happened, in words for the person.
-pub fn ssh_install_public_key(
+pub async fn ssh_install_public_key(
     mut request: SshConnectRequest,
     public_key: String,
 ) -> Result<String, String> {
     let command = promptly_ssh::authorized_keys::command(&public_key)?;
-    let out = run_unattended(&mut request, &command, 30, "install a key on it")?;
+    let out = run_unattended(&mut request, &command, 30, "install a key on it").await?;
     let label = label_of(&request);
     if out.timed_out {
         return Err(format!("{label} did not answer in time. Try again."));
@@ -558,7 +568,7 @@ fn lacks_passphrase(request: &SshConnectRequest) -> bool {
 /// terminal and nobody to answer questions. The error says what to do, in
 /// words for the person; `purpose` ends "Save a password or pick a key
 /// to …".
-fn run_unattended(
+async fn run_unattended(
     request: &mut SshConnectRequest,
     command: &str,
     timeout_seconds: u32,
@@ -574,14 +584,8 @@ fn run_unattended(
     let known_hosts = Arc::new(crate::sync_engine::VaultKnownHosts::new());
     let prompter: Arc<dyn Prompter> = Arc::new(QuietPrompter);
     let timeout = std::time::Duration::from_secs(u64::from(timeout_seconds.max(1)));
-    promptly_ssh::runtime()
-        .block_on(promptly_ssh::exec(
-            &params,
-            prompter,
-            known_hosts,
-            command,
-            timeout,
-        ))
+    promptly_ssh::exec(&params, prompter, known_hosts, command, timeout)
+        .await
         .map_err(|e| match e {
             ConnectError::HostKeyRejected { changed: false } => format!(
                 "Connect to {label} in the terminal once first, so its host key is trusted."
@@ -826,7 +830,12 @@ pub(crate) mod tests {
 
     #[test]
     fn installing_something_that_is_not_a_public_key_stops_before_connecting() {
-        let err = ssh_install_public_key(request(None, None), "nonsense".into()).unwrap_err();
+        let err = promptly_ssh::runtime()
+            .block_on(ssh_install_public_key(
+                request(None, None),
+                "nonsense".into(),
+            ))
+            .unwrap_err();
         assert!(err.contains("not a public key"), "{err}");
     }
 }

@@ -181,6 +181,9 @@ class _SnippetEditorScreenState extends ConsumerState<SnippetEditorScreen> {
                 TextFormField(
                   key: const Key('snippet-command'),
                   controller: _command,
+                  autocorrect: false,
+                  smartDashesType: SmartDashesType.disabled,
+                  smartQuotesType: SmartQuotesType.disabled,
                   minLines: 2,
                   maxLines: 8,
                   style: monoStyle(context, size: 14),
@@ -225,6 +228,9 @@ class _SnippetEditorScreenState extends ConsumerState<SnippetEditorScreen> {
                                   child: TextFormField(
                                     key: Key('var-default-$name'),
                                     controller: _field(_defaults, name),
+                                    autocorrect: false,
+                                    smartDashesType: SmartDashesType.disabled,
+                                    smartQuotesType: SmartQuotesType.disabled,
                                     style: monoStyle(context, size: 14),
                                     decoration: const InputDecoration(labelText: 'Default'),
                                   ),
