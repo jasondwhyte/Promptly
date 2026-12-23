@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use alacritty_terminal::event::{Event, EventListener, WindowSize};
-use alacritty_terminal::grid::{Dimensions, Row, Scroll};
+use alacritty_terminal::grid::{Dimensions, Grid, Scroll};
 use alacritty_terminal::index::{Column, Direction, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionRange, SelectionType};
 use alacritty_terminal::term::cell::{Cell, Flags};
@@ -154,6 +154,8 @@ pub struct Emulator {
     force_full: bool,
     /// The selection as of the last frame, so rows it left are repainted.
     last_selection: Option<SelectionRange>,
+    /// Which rows of the last frame went on in the next one.
+    last_wraps: Vec<bool>,
     search: Option<Search>,
 }
 
@@ -185,6 +187,7 @@ impl Emulator {
             bell: false,
             force_full: true,
             last_selection: None,
+            last_wraps: Vec::new(),
             search: None,
         }
     }
@@ -304,51 +307,125 @@ impl Emulator {
     // ---- Links -------------------------------------------------------------
 
     /// The link under a viewport cell: an OSC 8 hyperlink, or a URL, file
-    /// path or IP address written in the text of that row. Only a URL has
-    /// `://` in it, which is how the UI tells what to do with one.
+    /// path or IP address written in the text there. Either may run over
+    /// several rows. Only a URL has `://` in it, which is how the UI tells
+    /// what to do with one.
     pub fn link_at(&self, col: u16, line: i32) -> Option<Link> {
         let point = self.point_at(col, line);
         let grid = self.term.grid();
-        let row = &grid[point.line];
-        if let Some(link) = row[point.column].hyperlink() {
+        if let Some(link) = grid[point].hyperlink() {
             // What it says on screen: the run of cells carrying this link.
-            let same = |c: usize| row[Column(c)].hyperlink().as_ref() == Some(&link);
-            let mut first = point.column.0;
-            while first > 0 && same(first - 1) {
-                first -= 1;
-            }
-            let mut last = point.column.0;
-            while last + 1 < grid.columns() && same(last + 1) {
-                last += 1;
-            }
-            let shown: String = (first..=last)
-                .map(|c| &row[Column(c)])
-                .filter(|cell| {
-                    !cell.flags.contains(Flags::WIDE_CHAR_SPACER)
-                        && !cell.flags.contains(Flags::LEADING_WIDE_CHAR_SPACER)
-                })
+            let same = |p: &Point| grid[*p].hyperlink().as_ref() == Some(&link);
+            let run = |step: fn(&Self, Point) -> Option<Point>| {
+                std::iter::successors(Some(point), move |p| step(self, *p).filter(same))
+                    .take(MAX_WRAPPED)
+            };
+            let mut cells: Vec<Point> = run(Self::cell_before).collect();
+            cells.reverse();
+            cells.extend(run(Self::cell_after).skip(1));
+            let shown: String = cells
+                .iter()
+                .map(|p| &grid[*p])
+                .filter(|cell| !cell.flags.intersects(SPACERS))
                 .map(|cell| cell.c)
                 .collect();
             return Some(Link {
-                hidden: shown.trim() != link.uri() || self.obscured(row, first, last),
+                hidden: shown.trim() != link.uri() || self.obscured(&cells),
                 uri: link.uri().to_string(),
             });
         }
-        let (text, columns, wide) = row_text(grid, point.line);
+        let (first, last) = self.wrapped_rows(point.line);
+        let (text, cells) = wrapped_text(grid, first, last);
         for found in crate::links::find(&text) {
-            let first = columns[found.start];
-            let mut last = columns[found.end - 1];
-            if wide[last] {
-                last += 1;
-            }
-            if point.column.0 >= first && point.column.0 <= last {
+            let cells = &cells[found.start..found.end];
+            let end = *cells.last().expect("links are not empty");
+            let end = match self.cell_after(end) {
+                Some(spacer) if grid[end].flags.contains(Flags::WIDE_CHAR) => spacer,
+                _ => end,
+            };
+            if point >= cells[0] && point <= end {
                 return Some(Link {
                     uri: text[found.start..found.end].to_string(),
-                    hidden: self.obscured(row, first, last),
+                    hidden: self.obscured(cells),
                 });
             }
         }
         None
+    }
+
+    fn cell_before(&self, at: Point) -> Option<Point> {
+        if at.column.0 > 0 {
+            Some(Point::new(at.line, at.column - 1))
+        } else {
+            (at.line > self.term.topmost_line())
+                .then(|| Point::new(at.line - 1, self.term.last_column()))
+        }
+    }
+
+    fn cell_after(&self, at: Point) -> Option<Point> {
+        if at.column < self.term.last_column() {
+            Some(Point::new(at.line, at.column + 1))
+        } else {
+            (at.line < self.term.bottommost_line()).then(|| Point::new(at.line + 1, Column(0)))
+        }
+    }
+
+    /// Whether the text of a row goes on in the next because it was too
+    /// long for one.
+    fn wraps(&self, line: Line) -> bool {
+        self.term.grid()[line][self.term.last_column()]
+            .flags
+            .contains(Flags::WRAPLINE)
+    }
+
+    /// The first and last of the rows that are one line of text with
+    /// `line`, no further away than a link could reach.
+    fn wrapped_rows(&self, line: Line) -> (Line, Line) {
+        let reach = (MAX_WRAPPED / self.term.columns().max(1)) as i32 + 1;
+        let (mut first, mut last) = (line, line);
+        while first > self.term.topmost_line() && line - first < reach && self.wraps(first - 1) {
+            first -= 1;
+        }
+        while last < self.term.bottommost_line() && last - line < reach && self.wraps(last) {
+            last += 1;
+        }
+        (first, last)
+    }
+
+    /// The flags of the links in `lines` of the viewport, cell by cell for
+    /// the whole viewport. `lines` are in order.
+    fn link_marks(&self, lines: &[usize], display_offset: usize) -> Vec<u16> {
+        let grid = self.term.grid();
+        let cols = grid.columns();
+        let mut marks = vec![0u16; cols * grid.screen_lines()];
+        let mut done = None;
+        for &l in lines {
+            let line = Line(l as i32 - display_offset as i32);
+            if done.is_some_and(|done| line <= done) {
+                continue;
+            }
+            let (first, last) = self.wrapped_rows(line);
+            done = Some(last);
+            let (text, cells) = wrapped_text(grid, first, last);
+            for found in crate::links::find(&text) {
+                let flag = match found.kind {
+                    crate::links::LinkKind::Url => frame::flags::LINK,
+                    _ => frame::flags::PATH_OR_ADDRESS,
+                };
+                for p in &cells[found.start..found.end] {
+                    let Ok(row) = usize::try_from(p.line.0 + display_offset as i32) else {
+                        continue;
+                    };
+                    let at = row * cols + p.column.0;
+                    let wide = grid[*p].flags.contains(Flags::WIDE_CHAR);
+                    let end = (at + if wide { 2 } else { 1 }).min(marks.len());
+                    if let Some(cells) = marks.get_mut(at..end) {
+                        cells.iter_mut().for_each(|m| *m |= flag);
+                    }
+                }
+            }
+        }
+        marks
     }
 
     /// The colours a cell is drawn in: its text, then its background.
@@ -368,17 +445,17 @@ impl Emulator {
         (f, b)
     }
 
-    /// Whether any character from `first` to `last` can't be read: drawn
-    /// in its background colour, or close to it, as concealed text is.
-    /// Part of a link the user can't see could change where it goes, so
-    /// such a link asks before it opens.
-    fn obscured(&self, row: &Row<Cell>, first: usize, last: usize) -> bool {
+    /// Whether any character in `cells` can't be read: drawn in its
+    /// background colour, or close to it, as concealed text is. Part of a
+    /// link the user can't see could change where it goes, so such a link
+    /// asks before it opens.
+    fn obscured(&self, cells: &[Point]) -> bool {
         let overrides = self.term.colors();
         let near = |a: Rgb, b: Rgb| {
             (0..3).all(|i| ((a >> (8 * i)) & 0xFF).abs_diff((b >> (8 * i)) & 0xFF) < 32)
         };
-        (first..=last).any(|c| {
-            let cell = &row[Column(c)];
+        cells.iter().any(|p| {
+            let cell = &self.term.grid()[*p];
             let (f, b) = self.cell_colors(cell, overrides);
             cell.c != ' ' && near(f, b)
         })
@@ -705,10 +782,36 @@ impl Emulator {
             self.last_selection = selection;
         }
 
+        // A link may go on over the end of a row, so rows that are one line
+        // of text with a changed one, or were, are painted again with it.
+        let wraps: Vec<bool> = (0..screen_lines)
+            .map(|l| self.wraps(Line(l as i32 - display_offset as i32)))
+            .collect();
+        let mut paint = vec![false; screen_lines];
+        for l in lines.into_iter().filter(|l| *l < screen_lines) {
+            paint[l] = true;
+        }
+        if !full {
+            let joined =
+                |l: usize| wraps[l] || self.last_wraps.get(l).is_some_and(|wrapped| *wrapped);
+            for l in 1..screen_lines {
+                paint[l] |= paint[l - 1] && joined(l - 1);
+            }
+            for l in (1..screen_lines).rev() {
+                paint[l - 1] |= paint[l] && joined(l - 1);
+            }
+        }
+        self.last_wraps = wraps;
+        let lines: Vec<usize> = (0..screen_lines).filter(|l| paint[*l]).collect();
+
+        let links = self.link_marks(&lines, display_offset);
+        let cols = self.term.columns();
         let rows_changed = lines
             .into_iter()
-            .filter(|l| *l < screen_lines)
-            .map(|l| self.row_update(l, display_offset, selection.as_ref()))
+            .map(|l| {
+                let links = &links[l * cols..(l + 1) * cols];
+                self.row_update(l, display_offset, selection.as_ref(), links)
+            })
             .collect();
 
         let bell = std::mem::take(&mut self.bell);
@@ -738,6 +841,7 @@ impl Emulator {
         viewport_line: usize,
         display_offset: usize,
         selection: Option<&alacritty_terminal::selection::SelectionRange>,
+        links: &[u16],
     ) -> RowUpdate {
         let grid = self.term.grid();
         let overrides = self.term.colors();
@@ -751,11 +855,10 @@ impl Emulator {
         let mut flags_out = Vec::with_capacity(cols);
         let mut underline = Vec::with_capacity(cols);
 
-        // Search matches and plain links are found on the row's text once.
-        let (text, columns, wide) = row_text(grid, line);
-        let mut marks = vec![0u16; cols];
+        let mut marks = links.to_vec();
         let focused_sel = selection.filter(|_| self.search.as_ref().is_some_and(|s| s.focused));
         if let Some(search) = &self.search {
+            let (text, columns, wide) = row_text(grid, line);
             for m in search.row.find_iter(&text) {
                 mark(
                     &mut marks,
@@ -766,13 +869,6 @@ impl Emulator {
                     frame::flags::MATCH,
                 );
             }
-        }
-        for found in crate::links::find(&text) {
-            let flag = match found.kind {
-                crate::links::LinkKind::Url => frame::flags::LINK,
-                _ => frame::flags::PATH_OR_ADDRESS,
-            };
-            mark(&mut marks, &columns, &wide, found.start, found.end, flag);
         }
 
         for col in 0..cols {
@@ -957,6 +1053,37 @@ impl Emulator {
         }
         s
     }
+}
+
+/// Cells that hold no character of their own, beside a double-width one or
+/// at the end of a row it did not fit in.
+const SPACERS: Flags = Flags::WIDE_CHAR_SPACER.union(Flags::LEADING_WIDE_CHAR_SPACER);
+
+/// About how many characters of a wrapped line are read on each side of a
+/// row for a link that runs over it. Longer addresses are cut, and nothing
+/// a server sends can make this read all of the history.
+const MAX_WRAPPED: usize = 8 * 1024;
+
+/// The rows from `first` to `last` as one text, with the cell each byte of
+/// it came from.
+fn wrapped_text(grid: &Grid<Cell>, first: Line, last: Line) -> (String, Vec<Point>) {
+    let mut text = String::with_capacity(grid.columns());
+    let mut cells = Vec::with_capacity(grid.columns());
+    for line in first.0..=last.0 {
+        let row = &grid[Line(line)];
+        for col in (0..grid.columns()).map(Column) {
+            let cell = &row[col];
+            if cell.flags.intersects(SPACERS) {
+                continue;
+            }
+            text.push(cell.c);
+            cells.extend(std::iter::repeat_n(
+                Point::new(Line(line), col),
+                cell.c.len_utf8(),
+            ));
+        }
+    }
+    (text, cells)
 }
 
 /// A grid row as text, with the column each byte of it came from and which
@@ -1224,6 +1351,93 @@ mod tests {
         // A hyperlink that shows its own address hides nothing.
         e.feed(b"\r\n\x1b]8;;https://a.example/\x1b\\https://a.example/\x1b]8;;\x1b\\");
         assert_eq!(e.link_at(3, 2).map(|l| l.hidden), Some(false));
+    }
+
+    /// The viewport rows and columns of `f` that are drawn as links.
+    fn link_cells(f: &Frame) -> Vec<(u16, usize)> {
+        let mut out = Vec::new();
+        for r in &f.rows_changed {
+            for (col, flags) in r.flags.iter().enumerate() {
+                if flags & frame::flags::LINK != 0 {
+                    out.push((r.line, col));
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_link_that_wraps_is_one_link() {
+        let mut e = Emulator::new(TermSize::new(20, 5), Palette::promptly_dark());
+        let url = "https://example.com/login?code=0123456789abcdef";
+        e.feed(format!("go {url} now").as_bytes());
+        let whole = Some(Link {
+            uri: url.into(),
+            hidden: false,
+        });
+        for (col, line) in [(3, 0), (19, 0), (0, 1), (19, 1), (0, 2), (9, 2)] {
+            assert_eq!(e.link_at(col, line), whole, "at {col}, {line}");
+        }
+        assert_eq!(e.link_at(2, 0), None);
+        assert_eq!(e.link_at(10, 2), None);
+        let f = e.frame();
+        let cells = link_cells(&f);
+        assert_eq!(cells.len(), url.len());
+        assert_eq!((cells[0], cells[url.len() - 1]), ((0, 3), (2, 9)));
+
+        // Scrolled so that it starts above the window.
+        e.feed(b"\r\n1\r\n2\r\n3\r\n4");
+        assert_eq!(e.link_at(0, 0), whole);
+        assert_eq!(link_cells(&e.frame()).len(), 10);
+        // A line that ends at the edge by itself does not go on.
+        let mut e = Emulator::new(TermSize::new(20, 5), Palette::promptly_dark());
+        e.feed(b"https://a.example/01\r\n23");
+        assert_eq!(e.link_at(5, 0).unwrap().uri, "https://a.example/01");
+        assert_eq!(e.link_at(0, 1), None);
+    }
+
+    #[test]
+    fn rows_of_a_wrapped_link_are_painted_together() {
+        let mut e = Emulator::new(TermSize::new(20, 5), Palette::promptly_dark());
+        e.feed(b"one\r\ngo to this one: http");
+        assert!(link_cells(&e.frame()).is_empty());
+        // The rest arrives on the next row and makes the first a link too.
+        e.feed(b"s://a.example/");
+        let f = e.frame();
+        assert!(!f.full);
+        let cells = link_cells(&f);
+        assert!(
+            cells.contains(&(1, 16)) && cells.contains(&(2, 0)),
+            "{cells:?}"
+        );
+        assert!(f.rows_changed.iter().all(|r| r.line < 3), "and no more");
+        // Its start is written over: the rest is no link any more.
+        e.feed(b"\x1b[2;1Hsomething else here!");
+        let f = e.frame();
+        assert!(f.rows_changed.iter().any(|r| r.line == 2));
+        assert!(link_cells(&f).is_empty());
+    }
+
+    #[test]
+    fn a_hyperlink_that_wraps_and_shows_its_address_hides_nothing() {
+        let mut e = Emulator::new(TermSize::new(20, 5), Palette::promptly_dark());
+        let url = "https://example.com/a/long/way/down";
+        e.feed(format!("see \x1b]8;;{url}\x1b\\{url}\x1b]8;;\x1b\\ ok").as_bytes());
+        for (col, line) in [(4, 0), (19, 0), (0, 1), (18, 1)] {
+            assert_eq!(
+                e.link_at(col, line),
+                Some(Link {
+                    uri: url.into(),
+                    hidden: false
+                }),
+                "at {col}, {line}"
+            );
+        }
+        // With a part concealed on the second row, it asks from the first.
+        e.feed(b"\x1b[2J\x1b[H\x1b]8;;https://trusted.example@evil.example/\x1b\\https://trusted.example\x1b[8m@evil.example/\x1b[28m\x1b]8;;\x1b\\");
+        assert_eq!(e.link_at(3, 0).map(|l| l.hidden), Some(true));
+        e.feed(b"\x1b[2J\x1b[Hhttps://trusted.example\x1b[8m@evil.example/\x1b[28m");
+        assert_eq!(e.link_at(3, 0).map(|l| l.hidden), Some(true));
     }
 
     #[test]
