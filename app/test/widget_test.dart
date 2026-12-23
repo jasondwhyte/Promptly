@@ -1804,6 +1804,112 @@ void main() {
     expect(find.textContaining('postgres@10.0.0.20'), findsOneWidget);
   });
 
+  testWidgets('the host editor asks before it drops what was changed, however it is left', (tester) async {
+    final engine = FakeEngine();
+    engine.records['hosts'] = {'a1': hostJson('a1', 'app-1')};
+    await tester.pumpWidget(app(engine));
+    await tester.pumpAndSettle();
+    final router = ProviderScope.containerOf(tester.element(find.byType(MaterialApp))).read(routerProvider);
+    Future<void> open() async {
+      router.go('/hosts/a1');
+      await tester.pumpAndSettle();
+      expect(find.text('Edit host'), findsOneWidget);
+    }
+
+    Future<void> answer(String button) async {
+      expect(find.text('Leave without saving?'), findsOneWidget);
+      await tester.tap(find.text(button));
+      await tester.pumpAndSettle();
+    }
+
+    final label = find.byKey(const Key('host-label'));
+    final back = find.byTooltip('Back');
+    final tabs = find.byType(NavigationBar).evaluate().isEmpty ? NavigationRail : NavigationBar;
+    Finder tab(String name) => find.descendant(of: find.byType(tabs), matching: find.text(name));
+
+    // Nothing changed: no question.
+    await open();
+    await tester.tap(back);
+    await tester.pumpAndSettle();
+    expect(find.text('Edit host'), findsNothing);
+
+    // The back button.
+    await open();
+    await tester.enterText(label, 'app-2');
+    await tester.tap(back);
+    await tester.pumpAndSettle();
+    await answer('Keep editing');
+    expect(find.text('app-2'), findsWidgets);
+
+    // The system's back.
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    await answer('Keep editing');
+    expect(find.text('app-2'), findsWidgets);
+
+    // Another tab and back: the form waits there, so there is no question.
+    await tester.tap(tab('Keys'));
+    await tester.pumpAndSettle();
+    expect(find.text('Leave without saving?'), findsNothing);
+    await tester.tap(tab('Hosts'));
+    await tester.pumpAndSettle();
+    expect(find.text('app-2'), findsWidgets);
+
+    // The Hosts tab while on it goes to the list.
+    await tester.tap(tab('Hosts'));
+    await tester.pumpAndSettle();
+    await answer('Keep editing');
+    expect(find.text('app-2'), findsWidgets);
+    await tester.tap(tab('Hosts'));
+    await tester.pumpAndSettle();
+    await answer('Discard');
+    expect(find.text('Edit host'), findsNothing);
+    expect(engine.records['hosts']!['a1'], contains('"label":"app-1"'));
+
+    // Saving is not leaving without saving.
+    await open();
+    await tester.enterText(label, 'app-3');
+    await tester.tap(find.byKey(const Key('host-save')));
+    await tester.pumpAndSettle();
+    expect(find.text('Leave without saving?'), findsNothing);
+    expect(find.text('Edit host'), findsNothing);
+    expect(engine.records['hosts']!['a1'], contains('"label":"app-3"'));
+  });
+
+  testWidgets('a port forward that is not filled in is said on saving, not dropped', (tester) async {
+    final engine = FakeEngine();
+    engine.records['hosts'] = {'a1': hostJson('a1', 'app-1')};
+    await tester.pumpWidget(app(engine));
+    await tester.pumpAndSettle();
+    ProviderScope.containerOf(tester.element(find.byType(MaterialApp))).read(routerProvider).go('/hosts/a1');
+    await tester.pumpAndSettle();
+    await scrollTap(tester, find.byKey(const Key('forward-add')));
+    await tester.pumpAndSettle();
+    await scrollTo(tester, find.byKey(const Key('forward-auto-0')));
+    Future<void> save(String? needs) async {
+      await tester.tap(find.byKey(const Key('host-save')));
+      await tester.pumpAndSettle();
+      if (needs == null) {
+        expect(find.text('Edit host'), findsNothing);
+      } else {
+        expect(find.text('The port forward needs $needs. Fill it in or remove it.'), findsOneWidget);
+        expect(engine.records['hosts']!['a1'], contains('"port_forwards":[]'));
+      }
+    }
+
+    await save('a port here from 1 to 65535');
+    await tester.enterText(find.byKey(const Key('forward-port-0')), '80800');
+    await save('a port here from 1 to 65535');
+    await tester.enterText(find.byKey(const Key('forward-port-0')), '8080');
+    await tester.enterText(find.byKey(const Key('forward-target-host-0')), ' ');
+    await save('a host to go to');
+    await tester.enterText(find.byKey(const Key('forward-target-host-0')), 'db');
+    await save('a port from 1 to 65535 on db');
+    await tester.enterText(find.byKey(const Key('forward-target-port-0')), '5432');
+    await save(null);
+    expect(engine.records['hosts']!['a1'], contains('"bind_port":8080,"target_host":"db","target_port":5432'));
+  });
+
   testWidgets('generating a key stores the private half as a secret', (tester) async {
     final engine = FakeEngine();
     await tester.pumpWidget(app(engine));

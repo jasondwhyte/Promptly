@@ -247,7 +247,7 @@ Some servers only ask for the password through their own login prompt (PAM). A h
 
 **Notes.** Anything worth remembering about the server.
 
-Tap **Save** when you're done.
+Tap **Save** when you're done. If you go back with changes that aren't saved, Promptly asks before discarding them. Going to another tab keeps the form as it is, and it's there when you come back.
 
 ### Session labels
 
@@ -671,7 +671,7 @@ A port forward is a tunnel through your SSH connection. Promptly supports three 
 2. Tap **Add forward** and choose **Local**, **Remote** or **SOCKS**.
 3. Fill in the port to open (**Port here** or **Server port**), and for Local and Remote forwards, where it should lead (a host and port).
 4. Turn on **Start when the host connects** to start the forward with every session.
-5. Tap **Save**.
+5. Tap **Save**. If a forward still needs something, Promptly says what.
 
 ### Turning forwards on and off
 
