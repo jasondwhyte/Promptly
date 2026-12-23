@@ -183,11 +183,13 @@ and the Play listing point at.
 2. `make version V=1.0.1` sets the version in the app, the engine and the
    Linux metadata, and bumps the build number.
 3. Commit, tag and push the tag: `git commit -am "Release 1.0.1" && git tag v1.0.1 && git push origin main v1.0.1`.
-4. The Release workflow builds the Linux tarball and `.deb`, the Windows
-   zip, and the Android APK and app bundle (signed with the upload key
-   when the `release` environment has the `ANDROID_*` secrets), writes
-   `SHA256SUMS`, and opens a **draft** release with the changelog section as
-   its notes. Try the builds, then publish the draft.
+4. The Release workflow first checks that the version is the tag's in all
+   those places and that the changelog has its section. Then it builds the
+   Linux tarball and `.deb`, the Windows zip, and the Android APK and app
+   bundle (signed with the upload key when the `release` environment has the
+   `ANDROID_*` secrets), writes `SHA256SUMS`, and opens a **draft** release
+   with the changelog section as its notes. Try the builds, then publish the
+   draft.
 
 `make package-linux` makes the tarball and `.deb` locally from the release
 bundle, into `dist/`. They need the C library of the system they were built
