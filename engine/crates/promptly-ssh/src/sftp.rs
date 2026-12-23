@@ -385,10 +385,14 @@ impl Backend for SftpBackend {
                 if let Err(e) = self.sftp.rename(tmp.clone(), full.clone()).await {
                     let back = self.sftp.rename(old.clone(), full.clone()).await;
                     if back.is_err() && self.in_place(&full).await {
-                        self.remove_all(vec![old]).await;
+                        self.remove_all(vec![old.clone()]).await;
                     }
                     self.remove_all(vec![tmp]).await;
-                    return Err(other(format!("replace {full}: {e}")));
+                    // It is in place all the same if the answer to a rename
+                    // that worked was lost.
+                    if !matches!(self.read(&full).await, Ok(Some(now)) if now == bytes) {
+                        return Err(other(format!("replace {full}: {e}")));
+                    }
                 }
                 outdated.push(old);
             }
@@ -555,8 +559,10 @@ mod tests {
         use crate::files::fake_server::Turns;
         // Every order in which their renames and removals can come, also
         // beside a file left by a change that never finished.
-        for order in 0..1usize << 9 {
+        // On a server that renames over a file, and on one that doesn't.
+        for order in 0..1usize << 10 {
             let server = vault_server();
+            server.0.lock().unwrap().renames_over = order >> 9 == 1;
             if order & 1 == 1 {
                 server.file("/vault/.vault.json.replaced-0", "older", 1000, 1000, 0o644);
             }
@@ -619,6 +625,19 @@ mod tests {
             assert_eq!(now, if result.is_ok() { "new" } else { "old" });
             assert_eq!(result.is_ok(), steps >= 3, "after {steps} steps");
         }
+    }
+
+    #[test]
+    fn a_vault_file_in_place_counts_when_the_answer_is_lost() {
+        let server = vault_server();
+        {
+            let mut disk = server.0.lock().unwrap();
+            disk.renames_over = true;
+            disk.loses_answer = true;
+        }
+        device(&server).replace("vault.json", b"new").unwrap();
+        assert_eq!(server.at("/vault/vault.json").0, "new");
+        assert_eq!(server.paths(), ["/vault", "/vault/vault.json"]);
     }
 
     #[test]

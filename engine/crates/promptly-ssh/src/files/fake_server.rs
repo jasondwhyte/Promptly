@@ -66,6 +66,8 @@ pub struct Disk {
     pub full: bool,
     /// Whether it has OpenSSH's own rename, which replaces a file.
     pub renames_over: bool,
+    /// Whether the answer to its next such rename is lost on the way.
+    pub loses_answer: bool,
     /// How many more changes get through before the connection is lost.
     pub changes_left: Option<u32>,
     /// The paths there were after every rename and removal.
@@ -125,6 +127,7 @@ impl FakeServer {
             resolves_links: true,
             full: false,
             renames_over: false,
+            loses_answer: false,
             changes_left: None,
             history: Vec::new(),
             listing: BTreeMap::new(),
@@ -481,6 +484,11 @@ impl russh_sftp::server::Handler for FakeServer {
         let len = u32::from_be_bytes(len.as_bytes().try_into().unwrap());
         let (from, rest) = rest.split_at(len as usize);
         self.in_turn(|disk| disk.rename(from, &rest[4..])).await?;
+        if std::mem::take(&mut self.0.lock().unwrap().loses_answer) {
+            // One that says nothing, rather than none that takes long.
+            let handle = String::new().into();
+            return Ok(Handle { id, handle }.into());
+        }
         Ok(ok(id).into())
     }
 
