@@ -63,7 +63,7 @@ What sets it apart is where your setup lives. Your hosts, keys, saved passwords 
 | Linux | Available. Tarball and `.deb` package. |
 | Windows | Available. Zip file. |
 | macOS | Available. Disk image (`.dmg`) for Apple silicon and Intel Macs. |
-| Android | Available. APK file; Google Play is in testing. |
+| Android | On its way back. The current release has no APK file; Google Play is in testing. |
 | iPhone and iPad | Planned. |
 
 Promptly is free and open source under the MIT licence.
@@ -98,6 +98,8 @@ If the zip copy reports that a `.dll` file is missing, install Microsoft's [Visu
 You only need to do this once. The **Open Anyway** button is shown for about an hour after the blocked launch, so if you don't see it, try opening Promptly again first.
 
 ### Android
+
+The current release has no `.apk` file. For a release that has one:
 
 1. Download the `.apk` file on your phone.
 2. Open it. Android asks whether to allow installs from the app you opened it with (your browser or file manager). Allow it, then tap **Install**.
@@ -382,6 +384,8 @@ If Promptly can't connect, the session says what went wrong in plain words, such
 
 Networks drop, laptops sleep and phones change from Wi-Fi to mobile data. When an SSH connection drops, Promptly keeps the session's screen and reconnects by itself, waiting a little longer between each try (1, 2, 4, 8, 16, then 30 seconds), for up to ten tries. A bar over the session shows what's happening, and the session's dot pulses amber. Tap **Stop** to stop trying.
 
+Promptly also stops by itself when trying again would not help: you refused a changed host key, you left your key locked, or the server rejected the login.
+
 If reconnecting stops or runs out of tries, the session stays on screen with its output, marked as ended. Tap **Reconnect** to try again, or **Close** to close it. You can also reconnect from **Session › Reconnect** on a computer.
 
 A reconnect starts a new shell on the server; programs you were running in the old one have ended. To keep programs running through a drop, turn on **Persistent session** for the host (see [chapter 13](#13-more-connection-options)).
@@ -621,13 +625,13 @@ Each item's **⋮** menu offers:
 | **Download to this device** | Saves a copy of the file on your phone or computer (see below). |
 | **Upload to the server** | Copies a file from your computer to the server (on a computer, with two panes). |
 | **Open in another app** | Fetches the file and opens it in the app your device uses for that kind of file. On a phone, pick the app from the share sheet. |
-| **Rename** | Renames the file or folder. |
+| **Rename** | Renames the file or folder. A name that is already taken there is refused. |
 | **Permissions** | Sets who can read, write and run it (see below). |
 | **Delete** | Deletes it. Deleting a folder deletes everything inside it. This can't be undone. |
 
 ### Copying files between your computer and the server
 
-On a computer, the file browser shows two panes: your own files on the left and the server's on the right. **Drag** a file from one side to the other to copy it into the folder open there, or use **Download to this device** or **Upload to the server** from its **⋮** menu. A **Transfers** bar at the bottom shows each copy's progress; tap **✕** beside one to stop it, or **Clear finished** to tidy the list. When you stop a copy, Promptly removes the part it had copied, and tells you if it can't. Until that is done, Promptly won't start another copy to the same place. If you stop a copy at the very moment it opens the file it writes to, that file can be left empty: Promptly leaves it alone rather than risk removing a file that was there before.
+On a computer, the file browser shows two panes: your own files on the left and the server's on the right. **Drag** a file from one side to the other to copy it into the folder open there, or use **Download to this device** or **Upload to the server** from its **⋮** menu. A **Transfers** bar at the bottom shows each copy's progress; tap **✕** beside one to stop it, or **Clear finished** to tidy the list. You can leave the file browser while files are copying: Promptly tells you when they are done, and opening it again shows how far they are. When you stop a copy, Promptly removes the part it had copied, and tells you if it can't. Until that is done, Promptly won't start another copy to the same place. If you stop a copy at the very moment it opens the file it writes to, that file can be left empty: Promptly leaves it alone rather than risk removing a file that was there before.
 
 <img src="screenshots/m3-files-dual-pane.png" alt="The file browser on a computer: this device's files on the left, the server's on the right, and a finished transfer" width="640">
 
@@ -866,7 +870,7 @@ Open sessions change as you tap. Choose a monospaced font: in any other, the col
 | | **Lock Promptly** | Asks the same when Promptly opens, and when you come back to it after the time below. Off by default. If the device's screen lock is later turned off, Promptly stays locked until it's back. |
 | | **Ask again** | How long a check lasts before keys ask again, and how long Promptly can be away before it locks: every time, or after 1, 5, 15 or 60 minutes. 5 minutes by default. |
 | | | Turning either lock off, asking less often, or removing the app passcode asks first, so someone holding your unlocked device can't simply switch them off. |
-| | **App passcode** | Only on computers with no fingerprint or PIN check that apps can use (Linux). Sets a passcode Promptly asks for instead. It's stored only as a hash, on that computer. |
+| | **App passcode** | Only on computers with no fingerprint or PIN check that apps can use (Linux). Sets a passcode Promptly asks for instead. It's stored only as a hash, on that computer. After five wrong passcodes in a row Promptly makes you wait before the next one: 30 seconds at first, and up to 15 minutes. |
 | | | If Promptly can't keep your data encrypted on this device, a warning at the top of this section says why and what to do. |
 | **Hosts** | **Show which hosts are up** | Shows a reachability dot beside each host, checked once a minute. Off by default. |
 | **Sync** | | Sets up the vault, or shows its status. See [chapter 14](#14-sync). |
@@ -950,7 +954,9 @@ Promptly is open source, so anyone can check what it does. To report a security 
 
 **The key is rejected.** Make sure the public key is in `~/.ssh/authorized_keys` on the server, for the user you log in as, and that the host is set to use that key. On the server, `~/.ssh` should be readable only by you (`chmod 700 ~/.ssh` and `chmod 600 ~/.ssh/authorized_keys`).
 
-**Your Mac asks whether Promptly may use your keychain.** Promptly keeps the key that encrypts your saved passwords and keys in your login keychain. If macOS asks, for example after an update, enter your Mac password and choose **Always Allow**. If you deny it, or your keychain is locked, **Settings** says your saved passwords and keys are locked: Promptly won't use or save any until it can get its key, and never saves them unencrypted instead. Your saved hosts and settings can't be opened either until then, and anything you add meanwhile is kept only until Promptly closes, so nothing is ever written to disk unencrypted. Restart Promptly and allow it.
+**Your Mac asks whether Promptly may use your keychain.** Promptly keeps the key that encrypts your saved passwords and keys in your login keychain. If macOS asks, for example after an update, enter your Mac password and choose **Always Allow**. If you deny it, or your keychain is locked, Promptly says that it can't open your saved data (see below). Tap **Try again** and allow it.
+
+**"Promptly can't open your saved data."** Your hosts, settings, passwords and keys are encrypted with a key that your system's secure storage keeps, and it didn't give that key out: it is locked, you said no when it asked, or it had an error. Nothing has been deleted. Unlock it if you can, and tap **Try again**. If that doesn't help, restart the device. **Continue without it** opens Promptly empty: your saved hosts, passwords and keys can't be used, and anything you add is kept only until Promptly closes, so nothing is ever written to disk unencrypted. Restart Promptly to be asked again.
 
 **Hosts, saved passwords or keys are gone after a system reset.** The key that encrypts them lives in your system's secure storage. If that was cleared (a reset keychain or keyring, or a phone restored without it), Promptly can't read them any more. It moves the old hosts and settings aside, to a file named `promptly.db.unreadable-` and a number in its data folder, and starts again empty. If you use sync, remove the device from another one and join the vault again to get everything back; otherwise add the hosts again, type the passwords again and re-import your keys.
 

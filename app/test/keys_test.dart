@@ -131,7 +131,7 @@ void main() {
 
   testWidgets('trying again after the host was given another key saves the passphrase on the key tried', (tester) async {
     final engine = lockedKeyEngine()
-      ..failWith = const SshEvent(kind: SshEventKind.failed, secretForKey: false, error: 'nothing is listening there');
+      ..failWith = const SshEvent(kind: SshEventKind.failed, secretForKey: false, mayPass: true, error: 'nothing is listening there');
     engine.records['identities']!['k0'] = jsonEncode({...identity(engine, 'k1'), 'id': 'k0', 'label': 'other'});
     await tester.pumpWidget(app(engine));
     await tester.pumpAndSettle();
@@ -292,6 +292,38 @@ void main() {
     await tester.tap(find.byKey(const Key('install-go')));
     await tester.pumpAndSettle();
     expect(engine.installCalls.last, 'nas.example password s3cret ssh-ed25519 AAAAfake1 promptly');
+  });
+
+  testWidgets('a password typed for one host is not sent to the next one picked', (tester) async {
+    final engine = FakeEngine();
+    engine.records['hosts'] = {'h1': hostJson('h1', 'nas'), 'h2': hostJson('h2', 'web-1')};
+    await tester.pumpWidget(app(engine));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Keys').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('keys-generate')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('key-generate-ok')));
+    await tester.pumpAndSettle();
+    await openKeyMenu(tester, 'Install on a host…');
+    Future<void> pick(String host) async {
+      await tester.tap(find.byKey(const Key('install-host')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('$host · ops@$host.example').last);
+      await tester.pumpAndSettle();
+    }
+
+    await pick('nas');
+    await tester.enterText(find.byKey(const Key('install-password')), 's3cret');
+    await tester.tap(find.byKey(const Key('install-go')));
+    await tester.pumpAndSettle();
+    expect(engine.installCalls, ['nas.example password s3cret ssh-ed25519 AAAAfake1 promptly']);
+
+    await pick('web-1');
+    await tester.tap(find.byKey(const Key('install-go')));
+    await tester.pumpAndSettle();
+    expect(engine.installCalls, hasLength(1), reason: 'nothing went to web-1');
+    expect(find.text('Type the password for web-1.'), findsOneWidget);
   });
 
   testWidgets('installing with a key login and exporting a key both wait for the key check', (tester) async {

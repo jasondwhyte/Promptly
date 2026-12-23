@@ -4,7 +4,7 @@ How Promptly reaches people, what each channel costs, and the order we take them
 
 ## The plan
 
-1. **Free first.** Every release goes on GitHub Releases as a Linux tarball and `.deb`, a Windows installer and zip, and an Android APK, built by CI from a tag. Nothing to pay, nothing to sign with a bought certificate.
+1. **Free first.** Every release goes on GitHub Releases as a Linux tarball and `.deb`, a Windows installer and zip, a Mac `.dmg`, and an Android APK once the upload key below is set, built by CI from a tag. Nothing to pay, nothing to sign with a bought certificate.
 2. **Android on Google Play** is the one exception taken early: the developer account is a one-time fee, the store signs the app for us, and the internal and closed testing tracks are the easiest way to get a dozen people trying the phone build.
 3. **Everything that costs money every year waits** until the free builds have been tested on real Linux, Windows and Android hardware: Apple's developer programme (which Mac notarisation, the Mac App Store and anything on an iPhone all need) and a signed Windows installer. A Mac build itself is free to ship; see below.
 4. **If the paid stores happen, they carry a flat one-time price**, about $5, to cover what those listings cost. Same code, same licence; the GitHub builds stay free and there is never a subscription or an in-app purchase.
