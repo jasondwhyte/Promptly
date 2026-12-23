@@ -57,6 +57,24 @@ for size in 16 24 32 48 64 128 256 512; do
 done
 mkdir -p "$DEB/usr/share/icons/hicolor/scalable/apps"
 cp "$ROOT/app/linux/icons/hicolor/scalable/apps/$ID.svg" "$DEB/usr/share/icons/hicolor/scalable/apps/"
+# The libraries it needs, each with the lowest version that will do. They are
+# read from what the app links to, so a build made on a newer system says that
+# it needs one. Where dpkg-shlibdeps can't tell (no dpkg-dev, or not a Debian
+# or Ubuntu system), only their names.
+DEPENDS="libgtk-3-0, libsecret-1-0, libstdc++6, libc6"
+if command -v dpkg-shlibdeps >/dev/null 2>&1; then
+  mkdir -p "$WORK/shlibs/debian"
+  printf 'Source: promptly\n\nPackage: promptly\nArchitecture: any\n' > "$WORK/shlibs/debian/control"
+  BINARIES=("-e$DEB/opt/promptly/promptly")
+  for lib in "$DEB"/opt/promptly/lib/*.so; do BINARIES+=("-e$lib"); done
+  # The bundle's own libraries belong to no package, which is fine.
+  FOUND="$(cd "$WORK/shlibs" && dpkg-shlibdeps -O --ignore-missing-info "-l$DEB/opt/promptly/lib" "${BINARIES[@]}")" || FOUND=""
+  if [[ "$FOUND" == *"libc6 ("* ]]; then
+    DEPENDS="${FOUND#shlibs:Depends=}"
+  else
+    echo "dpkg-shlibdeps can't tell the versions here; the .deb names the libraries only." >&2
+  fi
+fi
 SIZE_KB="$(du -sk "$DEB/opt" "$DEB/usr" | awk '{s+=$1} END {print s}')"
 cat > "$DEB/DEBIAN/control" <<CTL
 Package: promptly
@@ -65,7 +83,7 @@ Section: net
 Priority: optional
 Architecture: $ARCH
 Installed-Size: $SIZE_KB
-Depends: libgtk-3-0, libsecret-1-0, libstdc++6, libc6
+Depends: $DEPENDS
 Maintainer: Promptly <https://github.com/jasondwhyte/Promptly/issues>
 Homepage: https://github.com/jasondwhyte/Promptly
 Description: Terminal and SSH client with free, zero-knowledge sync
