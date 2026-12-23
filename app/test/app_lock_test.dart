@@ -141,16 +141,19 @@ void main() {
     ago(5, const Duration(seconds: 31));
     await open();
     expect(find.textContaining('Too many wrong passcodes.'), findsNothing);
+    // One more wrong one, after the wait: the next wait is longer.
+    ago(6, const Duration(minutes: 2));
+    await open();
     await type('1115');
-    expect(find.text('Too many wrong passcodes. Try again in 1 minute.'), findsOneWidget);
+    expect(find.text('Too many wrong passcodes. Try again in 5 minutes.'), findsOneWidget);
 
-    ago(8, const Duration(minutes: 14));
+    ago(8, const Duration(minutes: 12));
     await open();
-    expect(find.text('Too many wrong passcodes. Try again in 1 minute.'), findsOneWidget);
+    expect(find.text('Too many wrong passcodes. Try again in 3 minutes.'), findsOneWidget);
     // The clock was turned back a day: a wait of its own length, not a day.
-    ago(6, const Duration(days: -1));
+    ago(7, const Duration(days: -1));
     await open();
-    expect(find.text('Too many wrong passcodes. Try again in 1 minute.'), findsOneWidget);
+    expect(find.text('Too many wrong passcodes. Try again in 5 minutes.'), findsOneWidget);
 
     ago(8, const Duration(minutes: 16));
     await open();
