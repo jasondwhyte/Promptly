@@ -62,10 +62,12 @@ impl Tail {
         if !self.cut {
             return String::from_utf8_lossy(&self.kept).into_owned();
         }
-        // From a whole line on, where there is one.
+        // From a whole line on, unless the line cut in two is so long that
+        // most of what was kept would go with it.
         let start = self
             .kept
             .iter()
+            .take(self.limit / 2)
             .position(|b| *b == b'\n')
             .map_or(0, |i| i + 1);
         format!(
@@ -194,6 +196,20 @@ mod tests {
         tail.push(b"ab");
         tail.push(b"cd");
         assert_eq!(tail.into_text(), "abcd");
+    }
+
+    #[test]
+    fn the_end_of_one_very_long_line_is_kept() {
+        for end in ["\n", "\ndone\n", ""] {
+            let mut tail = Tail::new(1024);
+            tail.push(&[b'x'; 3000]);
+            tail.push(end.as_bytes());
+            let text = tail.into_text();
+            let (note, kept) = text.split_once('\n').unwrap();
+            assert!(note.starts_with("[The start is left out"), "{note}");
+            assert_eq!(kept.len(), 1024);
+            assert!(kept.starts_with('x') && kept.ends_with(end));
+        }
     }
 
     #[test]
