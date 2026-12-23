@@ -621,13 +621,13 @@ Each item's **⋮** menu offers:
 | **Download to this device** | Saves a copy of the file on your phone or computer (see below). |
 | **Upload to the server** | Copies a file from your computer to the server (on a computer, with two panes). |
 | **Open in another app** | Fetches the file and opens it in the app your device uses for that kind of file. On a phone, pick the app from the share sheet. |
-| **Rename** | Renames the file or folder. |
+| **Rename** | Renames the file or folder. A name that is already taken there is refused. |
 | **Permissions** | Sets who can read, write and run it (see below). |
 | **Delete** | Deletes it. Deleting a folder deletes everything inside it. This can't be undone. |
 
 ### Copying files between your computer and the server
 
-On a computer, the file browser shows two panes: your own files on the left and the server's on the right. **Drag** a file from one side to the other to copy it into the folder open there, or use **Download to this device** or **Upload to the server** from its **⋮** menu. A **Transfers** bar at the bottom shows each copy's progress; tap **✕** beside one to stop it, or **Clear finished** to tidy the list. When you stop a copy, Promptly removes the part it had copied, and tells you if it can't. Until that is done, Promptly won't start another copy to the same place. If you stop a copy at the very moment it opens the file it writes to, that file can be left empty: Promptly leaves it alone rather than risk removing a file that was there before.
+On a computer, the file browser shows two panes: your own files on the left and the server's on the right. **Drag** a file from one side to the other to copy it into the folder open there, or use **Download to this device** or **Upload to the server** from its **⋮** menu. A **Transfers** bar at the bottom shows each copy's progress; tap **✕** beside one to stop it, or **Clear finished** to tidy the list. You can leave the file browser while files are copying: Promptly tells you when they are done, and opening it again shows how far they are. When you stop a copy, Promptly removes the part it had copied, and tells you if it can't. Until that is done, Promptly won't start another copy to the same place. If you stop a copy at the very moment it opens the file it writes to, that file can be left empty: Promptly leaves it alone rather than risk removing a file that was there before.
 
 <img src="screenshots/m3-files-dual-pane.png" alt="The file browser on a computer: this device's files on the left, the server's on the right, and a finished transfer" width="640">
 
