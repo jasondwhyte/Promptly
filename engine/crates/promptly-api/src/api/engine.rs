@@ -67,6 +67,12 @@ pub fn engine_data_dir() -> String {
 #[flutter_rust_bridge::frb(init)]
 pub fn init_engine() {
     flutter_rust_bridge::setup_default_user_utils();
+    // That logs everything the libraries say to the system's log on Android
+    // and Apple systems, down to each SSH packet's kind and size. A released
+    // app keeps to what went wrong.
+    if !cfg!(debug_assertions) {
+        log::set_max_level(log::LevelFilter::Warn);
+    }
 }
 
 /// The engine's version string.

@@ -103,6 +103,10 @@ pub fn parse_hex(s: &str) -> Option<Rgb> {
         .or_else(|| s.strip_prefix("0x"))
         .or_else(|| s.strip_prefix("0X"))
         .unwrap_or(s);
+    // Only digits from here on, so cutting it can't split a letter.
+    if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
     match hex.len() {
         6 => u32::from_str_radix(hex, 16).ok(),
         8 => u32::from_str_radix(&hex[..6], 16).ok(),
@@ -615,5 +619,9 @@ base0F: "a16946"
         assert_eq!(parse_hex("#abc"), Some(0xAABBCC));
         assert_eq!(parse_hex("0x1d1f21"), Some(0x1D1F21));
         assert_eq!(parse_hex("'#ffffff'"), Some(0xFFFFFF));
+        assert_eq!(parse_hex("#1d1f21ff"), Some(0x1D1F21), "without its alpha");
+        // Eight bytes, with a letter of two across the sixth.
+        assert_eq!(parse_hex("1d1f2éff"), None);
+        assert_eq!(parse_hex("+d1f21"), None);
     }
 }

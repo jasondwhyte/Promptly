@@ -182,7 +182,8 @@ abstract class Engine {
   String? secretGet(String id);
   void secretDelete(String id);
 
-  rust_keys.GeneratedKey keyGenerate(rust_keys.SshKeyKind kind, String comment);
+  /// An RSA key takes seconds, so this does not hold the app up.
+  Future<rust_keys.GeneratedKey> keyGenerate(rust_keys.SshKeyKind kind, String comment);
   rust_keys.KeyInfo keyInspect(String privateKey, String? passphrase);
 
   /// A private key to save elsewhere: as stored, or locked with
@@ -489,7 +490,7 @@ class RustEngine implements Engine {
   void secretDelete(String id) => rust_store.secretDelete(id: id);
 
   @override
-  rust_keys.GeneratedKey keyGenerate(rust_keys.SshKeyKind kind, String comment) =>
+  Future<rust_keys.GeneratedKey> keyGenerate(rust_keys.SshKeyKind kind, String comment) =>
       rust_keys.keyGenerate(kind: kind, comment: comment);
 
   @override

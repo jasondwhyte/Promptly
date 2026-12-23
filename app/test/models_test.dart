@@ -97,4 +97,38 @@ void main() {
     expect(hosts.map((h) => h.id), ['a', 'b']);
     expect(hosts[1].hostname, 'b.example');
   });
+
+  group('saving a form that was open while sync brought changes in', () {
+    test('keeps what changed elsewhere, and what was typed here', () {
+      final out = mergeEdit(
+        opened: {'label': 'web', 'port': 22, 'notes': ''},
+        edited: {'label': 'web-1', 'port': 22, 'notes': ''},
+        now: {'label': 'web', 'port': 2222, 'notes': '', 'new_field': 1},
+      );
+      expect(out, {'label': 'web-1', 'port': 2222, 'notes': '', 'new_field': 1});
+    });
+
+    test('the form wins where both changed the same field', () {
+      final out = mergeEdit(opened: {'port': 22}, edited: {'port': 2200}, now: {'port': 2222});
+      expect(out, {'port': 2200});
+    });
+
+    test('goes entry by entry in the maps named, and takes other maps whole', () {
+      Map<String, dynamic> record(Map<String, String> env, String key) => {
+            'env': env,
+            'auth': {'kind': 'identity', 'identity_id': key},
+          };
+      final out = mergeEdit(
+        opened: record({'A': '1', 'B': '1', 'C': '1'}, 'k1'),
+        edited: record({'A': '2', 'C': '1'}, 'k1'),
+        now: record({'A': '1', 'B': '1', 'C': '3', 'D': '4'}, 'k2'),
+        deep: const {'env'},
+      );
+      expect(out, record({'A': '2', 'C': '3', 'D': '4'}, 'k2'), reason: 'A changed and B went here, C and D there');
+    });
+
+    test('a record that has gone is saved whole', () {
+      expect(mergeEdit(opened: {'a': 1, 'b': 1}, edited: {'a': 2, 'b': 1}, now: null), {'a': 2, 'b': 1});
+    });
+  });
 }

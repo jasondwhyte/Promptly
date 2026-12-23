@@ -151,6 +151,8 @@ void main() {
     expect(localFileName('CON'), 'download-CON');
     expect(localFileName('lpt1.txt'), 'download-lpt1.txt');
     expect(localFileName('console.log'), 'console.log');
+    // Shown as "photo_exe.jpg" if the character that turns the text stays.
+    expect(localFileName('photo_\u202Egpj.exe'), 'photo__gpj.exe');
   });
 
   testWidgets('an upload in progress shows how far it has got and can be cancelled', (tester) async {
@@ -242,6 +244,28 @@ void main() {
     await entryAction(tester, 'notes.txt', 'Download to this device');
     await tester.pump();
     expect(engine.fileCalls.where((c) => c.startsWith('download')), hasLength(1));
+  });
+
+  testWidgets('the save dialog is offered a name that reads as what it is', (tester) async {
+    phone(tester);
+    const name = 'photo\u202Egnp.exe';
+    final engine = FakeEngine();
+    engine.remoteFiles['/home/ops']!.add(
+      FileEntry(
+        name: name,
+        isDir: false,
+        isSymlink: false,
+        size: BigInt.one,
+        modified: BigInt.zero,
+        permissions: 0x1A4,
+        owner: 'ops',
+        group: 'ops',
+      ),
+    );
+    final device = FakeDeviceFiles(savesWithDialog: true);
+    await openFiles(tester, engine, device);
+    await entryAction(tester, name, 'Download to this device');
+    expect(device.calls, ['save as photo_gnp.exe']);
   });
 
   /// Upload big.iso, still running, and go back to the session.

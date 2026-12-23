@@ -1,8 +1,11 @@
+import 'dart:convert';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../core/engine/engine.dart';
+import '../../core/engine/records.dart';
 import '../../core/theme/theme.dart';
 import '../../core/theme/tokens.dart';
 import '../lock/app_lock.dart';
@@ -39,6 +42,18 @@ class HostEditorScreen extends ConsumerStatefulWidget {
 
   final String? hostId;
 
+  /// The editor on screen, or waiting behind another tab.
+  static _HostEditorScreenState? _open;
+
+  /// For the router, whichever way someone leaves: whether the open editor
+  /// may close. It asks when something on it is not saved. Going to another
+  /// tab does not close it: the form is still there on coming back.
+  static Future<bool> mayClose(BuildContext context) async {
+    final next = GoRouter.of(context).routeInformationProvider.value.uri.path;
+    if (next != '/hosts' && !next.startsWith('/hosts/')) return true;
+    return await _open?._mayClose() ?? true;
+  }
+
   @override
   ConsumerState<HostEditorScreen> createState() => _HostEditorScreenState();
 }
@@ -46,6 +61,11 @@ class HostEditorScreen extends ConsumerStatefulWidget {
 class _HostEditorScreenState extends ConsumerState<HostEditorScreen> {
   final _form = GlobalKey<FormState>();
   late final Host _original;
+
+  /// What the form described before anything on it changed. Saving compares
+  /// with this, to leave alone what the person did not touch.
+  late final Host _opened;
+  late final String _filledIn;
   late final TextEditingController _label;
   late final TextEditingController _hostname;
   late final TextEditingController _port;
@@ -116,26 +136,92 @@ class _HostEditorScreenState extends ConsumerState<HostEditorScreen> {
     _color = _original.color;
     _favourite = _original.favourite;
     _localOnly = _original.sync == 'local_only';
+    _opened = _formHost(_original.auth);
+    _filledIn = _asFilledIn();
+    HostEditorScreen._open = this;
   }
+
+  List<TextEditingController> get _fields => [
+    _label,
+    _hostname,
+    _port,
+    _username,
+    _password,
+    _notes,
+    _tags,
+    _labelText,
+    _keepalive,
+    _startup,
+    _env,
+  ];
 
   @override
   void dispose() {
-    for (final c in [
-      _label,
-      _hostname,
-      _port,
-      _username,
-      _password,
-      _notes,
-      _tags,
-      _labelText,
-      _keepalive,
-      _startup,
-      _env,
-    ]) {
+    if (HostEditorScreen._open == this) HostEditorScreen._open = null;
+    for (final c in _fields) {
       c.dispose();
     }
     super.dispose();
+  }
+
+  /// Everything on the form as it stands, to tell whether it was changed.
+  String _asFilledIn() => jsonEncode([
+    for (final c in _fields) c.text,
+    _auth.name,
+    _identityId,
+    _groupId,
+    _color,
+    _favourite,
+    _sessionLabelId,
+    _jumpHostId,
+    _persistent,
+    _agentForwarding,
+    _localOnly,
+    _forgetSavedPassword,
+    for (final f in _forwards) f.toJson(),
+  ]);
+
+  /// Saved or deleted, or the person said to leave: nothing to ask about.
+  bool _done = false;
+
+  /// The question is on screen.
+  bool _asking = false;
+
+  Future<bool> _mayClose() async {
+    if (_done || !mounted || _asFilledIn() == _filledIn) return true;
+    if (_asking) return false;
+    _asking = true;
+    final discard = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Leave without saving?'),
+        content: const Text('The changes made to this host are lost.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Keep editing')),
+          FilledButton(
+            key: const Key('host-discard'),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Discard'),
+          ),
+        ],
+      ),
+    );
+    _asking = false;
+    return _done = discard == true;
+  }
+
+  Future<void> _leave() async {
+    if (await _mayClose() && mounted) context.go('/hosts');
+  }
+
+  /// What a port forward still needs, or null.
+  static String? _missing(PortForward f) {
+    bool port(int n) => n > 0 && n <= 65535;
+    if (!port(f.bindPort)) return 'a ${f.kind == ForwardKind.remote ? 'server port' : 'port here'} from 1 to 65535';
+    if (f.kind == ForwardKind.dynamic) return null;
+    if (f.targetHost.isEmpty) return 'a host to go to';
+    if (!port(f.targetPort)) return 'a port from 1 to 65535 on ${f.targetHost}';
+    return null;
   }
 
   /// What the selected group passes on to this host.
@@ -170,7 +256,7 @@ class _HostEditorScreenState extends ConsumerState<HostEditorScreen> {
     agentForwarding: _agentForwarding,
     startupCommand: _startup.text.trim().isEmpty ? null : _startup.text.trim(),
     env: _parseEnv(_env.text),
-    portForwards: [for (final f in _forwards) if (f.bindPort > 0) f],
+    portForwards: [..._forwards],
     sync: _localOnly ? 'local_only' : 'vault',
   );
 
@@ -240,7 +326,24 @@ class _HostEditorScreenState extends ConsumerState<HostEditorScreen> {
 
   void _save() {
     if (!(_form.currentState?.validate() ?? false)) return;
+    for (final (i, f) in _forwards.indexed) {
+      if (_missing(f) case final missing?) {
+        final which = _forwards.length == 1 ? 'The port forward' : 'Port forward ${i + 1}';
+        setState(() => _error = '$which needs $missing. Fill it in or remove it.');
+        return;
+      }
+    }
     final engine = ref.read(engineProvider);
+    final hosts = ref.read(hostsProvider.notifier);
+    // The host as it is now: sync may have changed it while the form was open.
+    final Host? now;
+    try {
+      now = hosts.current(_original.id);
+    } catch (e) {
+      setState(() => _error = 'Could not read the saved host, so nothing was changed: $e');
+      return;
+    }
+    final savedAuth = (now ?? _original).auth;
 
     HostAuth auth;
     // A password to remember, saved after the host: the host says first
@@ -254,13 +357,13 @@ class _HostEditorScreenState extends ConsumerState<HostEditorScreen> {
         }
         auth = HostAuth(kind: AuthKind.identity, identityId: _identityId);
       case _AuthChoice.password:
-        final secretId = _original.auth.passwordSecretId ?? newRecordId();
         // A typed password is always saved; left empty, a saved one is kept.
         if (_password.text.isNotEmpty) {
+          final secretId = savedAuth.passwordSecretId ?? newRecordId();
           newSecret = (secretId, _password.text);
           auth = HostAuth(kind: AuthKind.password, passwordSecretId: secretId);
         } else if (_hasSavedPassword) {
-          auth = HostAuth(kind: AuthKind.password, passwordSecretId: secretId);
+          auth = HostAuth(kind: AuthKind.password, passwordSecretId: _original.auth.passwordSecretId);
         } else {
           auth = const HostAuth(kind: AuthKind.password);
         }
@@ -272,11 +375,14 @@ class _HostEditorScreenState extends ConsumerState<HostEditorScreen> {
         auth = const HostAuth(kind: AuthKind.none);
     }
 
+    // A way to sign in that was not touched here stays as it is now.
+    if (newSecret == null && jsonEncode(auth.toJson()) == jsonEncode(_original.auth.toJson())) auth = savedAuth;
+
     // A saved password the host no longer uses: forgotten on the form, or
     // another way to sign in was picked. It goes before the host stops
     // pointing at it, so a host kept on this device never lets it sync in
     // between. Should the host then not save, the password is put back.
-    final oldSecretId = _original.auth.passwordSecretId;
+    final oldSecretId = savedAuth.passwordSecretId;
     String? retired;
     if (oldSecretId != null && auth.passwordSecretId != oldSecretId) {
       try {
@@ -294,8 +400,15 @@ class _HostEditorScreenState extends ConsumerState<HostEditorScreen> {
       }
     }
 
-    final host = _formHost(auth);
-    final hosts = ref.read(hostsProvider.notifier);
+    final merged = mergeEdit(
+      opened: _opened.toJson(),
+      edited: _formHost(auth).toJson(),
+      now: now?.toJson(),
+      deep: const {'env'},
+    );
+    // Only there for older apps: it follows from the label.
+    merged.remove('production');
+    final host = Host.fromJson(merged).copyWith(auth: auth);
     try {
       hosts.save(host);
     } catch (e) {
@@ -313,12 +426,13 @@ class _HostEditorScreenState extends ConsumerState<HostEditorScreen> {
       } catch (e) {
         // Saved without it, so the host never points at a password that is not there.
         try {
-          hosts.save(host.copyWith(auth: _original.auth.kind == AuthKind.password ? _original.auth : const HostAuth(kind: AuthKind.password)));
+          hosts.save(host.copyWith(auth: savedAuth.kind == AuthKind.password ? savedAuth : const HostAuth(kind: AuthKind.password)));
         } catch (_) {}
         setState(() => _error = 'Could not save the password: $e');
         return;
       }
     }
+    _done = true;
     context.go('/hosts');
   }
 
@@ -378,6 +492,7 @@ class _HostEditorScreenState extends ConsumerState<HostEditorScreen> {
     );
     if (ok == true && mounted) {
       ref.read(hostsProvider.notifier).delete(_original.id);
+      _done = true;
       context.go('/hosts');
     }
   }
@@ -424,7 +539,7 @@ class _HostEditorScreenState extends ConsumerState<HostEditorScreen> {
             children: [
               IconButton(
                 tooltip: 'Back',
-                onPressed: () => context.go('/hosts'),
+                onPressed: _leave,
                 icon: const Icon(Icons.arrow_back),
               ),
               const SizedBox(width: 4),
@@ -438,6 +553,12 @@ class _HostEditorScreenState extends ConsumerState<HostEditorScreen> {
             ],
           ),
         ),
+        // Under the Save button, where it is seen however long the form is.
+        if (_error != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
+            child: Text(_error!, style: TextStyle(color: t.danger)),
+          ),
         Expanded(
           child: Form(
             key: _form,
@@ -924,10 +1045,6 @@ class _HostEditorScreenState extends ConsumerState<HostEditorScreen> {
                     ),
                   ],
                 ),
-                if (_error != null) ...[
-                  const SizedBox(height: 16),
-                  Text(_error!, style: TextStyle(color: t.danger)),
-                ],
                 if (!_isNew) ...[
                   const SizedBox(height: 24),
                   OutlinedButton.icon(
