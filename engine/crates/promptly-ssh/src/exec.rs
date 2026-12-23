@@ -31,7 +31,7 @@ pub async fn exec(
     timeout: Duration,
 ) -> Result<ExecOutput, ConnectError> {
     let connection = connect_handle(params, prompter, known_hosts).await?;
-    let mut channel = connection.handle().channel_open_session().await?;
+    let mut channel = connection.open_session().await?;
     for (name, value) in &params.env {
         let _ = channel.set_env(false, name.clone(), value.clone()).await;
     }

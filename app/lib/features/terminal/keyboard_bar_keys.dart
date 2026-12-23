@@ -79,7 +79,8 @@ const defaultBarLayout = <String>[
 /// the cursor and editing keys carry the modifier in the sequence (Ctrl+Left
 /// is `ESC [ 1 ; 5 D`), which is what shells and editors read as "a word
 /// left". Other keys get Escape in front for Alt. `appCursor` is the
-/// program's cursor-key mode, which only changes unmodified arrows.
+/// program's cursor-key mode, which only changes unmodified arrows, Home
+/// and End.
 List<int> barKeySequence(String id, {bool ctrl = false, bool alt = false, bool appCursor = false}) {
   // xterm's modifier parameter: 1, plus 2 for Alt, plus 4 for Ctrl.
   final mod = 1 + (alt ? 2 : 0) + (ctrl ? 4 : 0);
@@ -104,9 +105,9 @@ List<int> barKeySequence(String id, {bool ctrl = false, bool alt = false, bool a
     case 'left':
       return letter('D', ss3: appCursor);
     case 'home':
-      return letter('H');
+      return letter('H', ss3: appCursor);
     case 'end':
-      return letter('F');
+      return letter('F', ss3: appCursor);
     case 'ins':
       return tilde(2);
     case 'del':

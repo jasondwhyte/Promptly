@@ -207,8 +207,9 @@ class TerminalController extends ChangeNotifier {
   void searchSet(String? query) {
     final q = query?.trim();
     if (q == null || q.isEmpty) {
-      _selecting = false;
       _guard(() => engine.terminalSearchSet(id, null));
+      // Text selected by hand since the last match stays selected.
+      _selecting = selectionText()?.isNotEmpty == true;
     } else {
       _guard(() => engine.terminalSearchSet(id, q));
     }
