@@ -3,7 +3,7 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use russh_sftp::client::SftpSession;
 use russh_sftp::protocol::{FileAttributes, OpenFlags, StatusCode};
@@ -176,10 +176,12 @@ impl RemoteFs {
     }
 
     /// Replace a file's contents with `text`. An existing file keeps its
-    /// permissions; a new one gets the server's default. The text is
-    /// written beside it first, so a failure leaves the file as it was;
-    /// the one exception is a folder that takes no new files, where it is
-    /// written straight into the file, the only way to save it there.
+    /// owner, group and permissions, and a symlink to it stays one; a new
+    /// file gets the server's defaults. The text is written beside the file
+    /// first, so a failure leaves it as it was. It is written straight into
+    /// the file only where that is the one way to save it: in a folder that
+    /// takes no new files, or when a new file could not have the old one's
+    /// owner and group.
     pub async fn write_text(&self, path: &str, text: &str) -> Result<(), SftpError> {
         let mut src = text.as_bytes();
         self.put_whole(
@@ -290,7 +292,9 @@ impl RemoteFs {
     /// replaced only when `replace` says so; otherwise the upload is
     /// refused and the server's file left alone. The copy is written
     /// beside the target first, under the names `staging` gives, so a
-    /// failed or stopped upload never harms the file already there.
+    /// failed or stopped upload never harms the file already there. It gets
+    /// the old file's permissions, and its owner and group as far as this
+    /// login may give them.
     pub async fn upload(
         &self,
         local: &Path,
@@ -318,6 +322,7 @@ impl RemoteFs {
     /// putting the new one in its place, the old one goes back. Only the
     /// files named by its own `staging` are touched.
     pub async fn abandon(&self, target: &str, staging: &Staging) -> Result<(), SftpError> {
+        let target = staging.target(target);
         self.remove_file(&staging.part(target)).await?;
         let old = staging.old(target);
         if self.sftp.metadata(&old).await.is_ok() {
@@ -332,7 +337,8 @@ impl RemoteFs {
 
     /// Write everything `src` gives to `remote` by way of a part file
     /// beside it, which takes its place once whole and keeps the old
-    /// file's permissions.
+    /// file's owner, group and permissions. When `remote` is a symlink, all
+    /// of that happens to the file it leads to.
     async fn put_whole(
         &self,
         src: &mut (impl tokio::io::AsyncRead + Unpin),
@@ -342,19 +348,26 @@ impl RemoteFs {
         progress: impl Fn(u64, u64),
         what: &str,
     ) -> Result<u64, SftpError> {
-        let existing = match self.sftp.metadata(remote).await {
-            Ok(m) => Some(m),
-            Err(e) if is_status(&e, StatusCode::NoSuchFile) => None,
-            Err(e) => return Err(e.into()),
-        };
         let Put {
             replace,
             in_place,
             staging,
         } = how;
+        let mut existing = self.look(remote).await?;
         if existing.is_some() && !replace {
             return Err(already_there(remote));
         }
+        if existing.as_ref().is_some_and(|m| m.is_symlink()) {
+            staging.lead_to(self.sftp.canonicalize(remote).await?);
+            existing = self.look(staging.target(remote)).await?;
+            if existing.as_ref().is_some_and(|m| m.is_symlink()) {
+                return Err(SftpError::NoSubsystem(format!(
+                    "{remote} was left as it was: it is a link, and the server does not say \
+                     where it leads."
+                )));
+            }
+        }
+        let remote = staging.target(remote);
         let part = staging.part(remote);
         // Made new, so nothing already there (or a link to somewhere else)
         // is written through. A copy that replaces a file starts private,
@@ -381,12 +394,28 @@ impl RemoteFs {
                          added beside it first, and this folder does not let you add files."
                     )));
                 }
-                let write = OpenFlags::CREATE | OpenFlags::TRUNCATE | OpenFlags::WRITE;
-                let mut dst = self.sftp.open_with_flags(remote, write).await?;
-                return copy_into(src, &mut dst, total, &progress, what).await;
+                return self.put_in_place(src, remote, total, &progress, what).await;
             }
             Err(e) => return Err(e.into()),
         };
+        // Settled while the part file is still empty: the text has not been
+        // read yet, and setting an owner later would clear special modes.
+        let same_owner = match &existing {
+            Some(old) => match self.take_owner(&part, old).await {
+                Ok(same) => same,
+                Err(e) => {
+                    drop(dst);
+                    let _ = self.remove_file(&part).await;
+                    return Err(e);
+                }
+            },
+            None => true,
+        };
+        if !same_owner && in_place {
+            dst.shutdown().await.ok();
+            let _ = self.remove_file(&part).await;
+            return self.put_in_place(src, remote, total, &progress, what).await;
+        }
         let done = match copy_into(src, &mut dst, total, &progress, what).await {
             Ok(done) => done,
             Err(e) => {
@@ -408,6 +437,8 @@ impl RemoteFs {
                 });
             };
             if let Some(mode) = old.permissions {
+                // Running as its owner or group was meant for the old ones.
+                let mode = if same_owner { mode } else { mode & !0o6000 };
                 let attrs = FileAttributes {
                     permissions: Some(mode),
                     ..FileAttributes::default()
@@ -440,6 +471,55 @@ impl RemoteFs {
             return Err(e);
         }
         Ok(done)
+    }
+
+    /// Write straight into the file, which keeps everything about it but its
+    /// contents. Stopped part way, it is left with what got there.
+    async fn put_in_place(
+        &self,
+        src: &mut (impl tokio::io::AsyncRead + Unpin),
+        remote: &str,
+        total: u64,
+        progress: &impl Fn(u64, u64),
+        what: &str,
+    ) -> Result<u64, SftpError> {
+        let write = OpenFlags::CREATE | OpenFlags::TRUNCATE | OpenFlags::WRITE;
+        let mut dst = self.sftp.open_with_flags(remote, write).await?;
+        copy_into(src, &mut dst, total, progress, what).await
+    }
+
+    /// What is at `path` itself, a link not followed; none if nothing is.
+    async fn look(&self, path: &str) -> Result<Option<FileAttributes>, SftpError> {
+        match self.sftp.symlink_metadata(path).await {
+            Ok(m) => Ok(Some(m)),
+            Err(e) if is_status(&e, StatusCode::NoSuchFile) => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Give `file` the owner and group `old` has. Only root may give a file
+    /// away; another login can still choose among its own groups. Says
+    /// whether both are now the same, as far as the server tells.
+    async fn take_owner(&self, file: &str, old: &FileAttributes) -> Result<bool, SftpError> {
+        let made = self.sftp.metadata(file).await?;
+        let (Some(uid), Some(gid), Some(own)) = (old.uid, old.gid, made.uid) else {
+            return Ok(true);
+        };
+        let same = |m: &FileAttributes| m.uid == Some(uid) && m.gid == Some(gid);
+        if same(&made) {
+            return Ok(true);
+        }
+        for uid in [uid, own] {
+            let attrs = FileAttributes {
+                uid: Some(uid),
+                gid: Some(gid),
+                ..FileAttributes::default()
+            };
+            if self.sftp.set_metadata(file, attrs).await.is_ok() {
+                break;
+            }
+        }
+        Ok(same(&self.sftp.metadata(file).await?))
     }
 }
 
@@ -554,30 +634,48 @@ fn sibling(target: &str, tag: &str) -> String {
 struct Put<'a> {
     /// Replace a file already there, rather than refuse.
     replace: bool,
-    /// Write straight into the file when nothing can be added beside it.
+    /// Write straight into the file when nothing can be added beside it, or
+    /// a new file could not have its owner and group.
     in_place: bool,
     staging: &'a Staging,
 }
 
 /// The names one copy gives the files it writes beside its destination.
 /// Each copy has its own, so it never writes over or removes a file that
-/// someone else, or another copy, has there.
+/// someone else, or another copy, has there. Its clones are the same copy's.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Staging(String);
+pub struct Staging {
+    id: String,
+    /// The file an upload really writes, when its target is a symlink. Kept
+    /// for tidying up, when the link may lead nowhere for the moment.
+    leads_to: Arc<OnceLock<String>>,
+}
 
 impl Staging {
     pub fn new() -> Self {
-        Self(format!("{:08x}", rand::random::<u32>()))
+        Self {
+            id: format!("{:08x}", rand::random::<u32>()),
+            leads_to: Arc::default(),
+        }
+    }
+
+    fn lead_to(&self, real: String) {
+        let _ = self.leads_to.set(real);
+    }
+
+    /// The file a copy to `target` writes: where a symlink leads.
+    fn target<'a>(&'a self, target: &'a str) -> &'a str {
+        self.leads_to.get().map_or(target, String::as_str)
     }
 
     /// Where a copy to `target` is written until it is whole.
     pub fn part(&self, target: &str) -> String {
-        sibling(target, &format!("{}.promptly-part", self.0))
+        sibling(target, &format!("{}.promptly-part", self.id))
     }
 
     /// Where the file an upload replaces waits while the new one moves in.
     pub fn old(&self, target: &str) -> String {
-        sibling(target, &format!("{}.promptly-old", self.0))
+        sibling(target, &format!("{}.promptly-old", self.id))
     }
 
     /// Where a download to `target` is written until it is whole.
@@ -586,7 +684,7 @@ impl Staging {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        target.with_file_name(format!(".{name}.{}.promptly-part", self.0))
+        target.with_file_name(format!(".{name}.{}.promptly-part", self.id))
     }
 }
 
@@ -606,7 +704,11 @@ pub fn join(dir: &str, name: &str) -> String {
 }
 
 #[cfg(test)]
+mod fake_server;
+
+#[cfg(test)]
 mod tests {
+    use super::fake_server::{FakeServer, Kind};
     use super::*;
     use crate::connect::{connect_handle, AuthMethod, ConnectParams};
     use crate::hostkey::{HostKeyStatus, KnownHosts};
@@ -907,12 +1009,155 @@ mod tests {
                 .to_string()
                 .contains("too large"));
 
+            // Saving over a symlink, here a relative one, keeps it a link.
+            let link = join(&base, "link.txt");
+            // Servers disagree on which of the two names comes first.
+            if fs.sftp.symlink(&link, "sub/real.txt").await.is_err() {
+                fs.sftp.symlink("sub/real.txt", &link).await.unwrap();
+            }
+            let real = join(&base, "sub/real.txt");
+            fs.write_text(&real, "first").await.unwrap();
+            fs.write_text(&link, "through").await.unwrap();
+            assert_eq!(fs.read_text(&real, 100).await.unwrap(), "through");
+            fs.upload(&other, &link, true, &Staging::new(), |_, _| {})
+                .await
+                .unwrap();
+            assert_eq!(fs.read_text(&real, 100).await.unwrap(), "other");
+            let meta = fs.sftp.symlink_metadata(&link).await.unwrap();
+            assert!(meta.is_symlink());
+            assert_eq!(fs.list(&join(&base, "sub")).await.unwrap().len(), 2);
+
             // Delete takes the whole tree.
             fs.delete(&base).await.unwrap();
             assert!(fs.list(&base).await.is_err());
             connection.disconnect().await;
         });
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A small local file to upload, holding "new".
+    fn local_new(name: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!("promptly-{name}-{}", std::process::id()));
+        std::fs::write(&path, b"new").unwrap();
+        path
+    }
+
+    async fn upload_over(fs: &RemoteFs, local: &Path, remote: &str) -> Result<u64, SftpError> {
+        fs.upload(local, remote, true, &Staging::new(), |_, _| {})
+            .await
+    }
+
+    #[test]
+    fn saving_over_a_link_changes_the_file_it_leads_to() {
+        let local = local_new("link");
+        let server = FakeServer::new(1000, &[1000]);
+        server.file("/etc/site", "old", 1000, 1000, 0o640);
+        server.link("/on/site", "/etc/site");
+        let link = Kind::Link("/etc/site".into());
+        let is_link = || server.0.lock().unwrap().nodes["/on/site"].kind == link;
+        crate::runtime().block_on(async {
+            let fs = server.connect().await;
+            fs.write_text("/on/site", "edited").await.unwrap();
+            assert!(is_link());
+            assert_eq!(server.at("/etc/site"), ("edited".into(), 1000, 1000, 0o640));
+            upload_over(&fs, &local, "/on/site").await.unwrap();
+            assert!(is_link());
+            assert_eq!(server.at("/etc/site"), ("new".into(), 1000, 1000, 0o640));
+            assert_eq!(server.paths(), ["/etc/site", "/on/site"], "nothing left");
+
+            // Not replacing means the link too.
+            let err = fs
+                .upload(&local, "/on/site", false, &Staging::new(), |_, _| {})
+                .await
+                .unwrap_err();
+            assert!(err.to_string().contains("already on the server"), "{err}");
+
+            // A link to a file that is gone gets the file back.
+            fs.remove_file("/etc/site").await.unwrap();
+            upload_over(&fs, &local, "/on/site").await.unwrap();
+            assert!(is_link());
+            assert_eq!(server.at("/etc/site").0, "new");
+
+            // Where the server does not say where it leads, nothing changes.
+            server.0.lock().unwrap().resolves_links = false;
+            let err = upload_over(&fs, &local, "/on/site").await.unwrap_err();
+            assert!(err.to_string().contains("left as it was"), "{err}");
+            assert!(is_link());
+        });
+        let _ = std::fs::remove_file(local);
+    }
+
+    #[test]
+    fn a_stopped_copy_over_a_link_is_tidied_where_it_leads() {
+        let local = local_new("stopped-link");
+        let server = FakeServer::new(1000, &[1000]);
+        server.file("/etc/site", "old", 1000, 1000, 0o640);
+        server.link("/on/site", "/etc/site");
+        crate::runtime().block_on(async {
+            let fs = server.connect().await;
+            let staging = Staging::new();
+            fs.upload(&local, "/on/site", true, &staging, |_, _| {})
+                .await
+                .unwrap();
+            // As if it had been stopped between its two renames.
+            let old = staging.old("/etc/site");
+            fs.rename("/etc/site", &old).await.unwrap();
+            server.file(&staging.part("/etc/site"), "ne", 1000, 1000, 0o600);
+            fs.abandon("/on/site", &staging.clone()).await.unwrap();
+            assert_eq!(server.paths(), ["/etc/site", "/on/site"]);
+            assert_eq!(server.at("/etc/site").0, "new");
+        });
+        let _ = std::fs::remove_file(local);
+    }
+
+    #[test]
+    fn a_saved_file_keeps_its_owner_and_group() {
+        let local = local_new("owner");
+        crate::runtime().block_on(async {
+            // Root can give the new file to whoever had the old one.
+            let server = FakeServer::new(0, &[0]);
+            server.file("/srv/a", "old", 1000, 33, 0o2640);
+            let fs = server.connect().await;
+            fs.write_text("/srv/a", "edited").await.unwrap();
+            assert_eq!(server.at("/srv/a"), ("edited".into(), 1000, 33, 0o2640));
+            upload_over(&fs, &local, "/srv/a").await.unwrap();
+            assert_eq!(server.at("/srv/a"), ("new".into(), 1000, 33, 0o2640));
+
+            // Its owner can keep a group they are in.
+            let server = FakeServer::new(1000, &[1000, 33]);
+            server.file("/srv/a", "old", 1000, 33, 0o640);
+            let fs = server.connect().await;
+            fs.write_text("/srv/a", "edited").await.unwrap();
+            assert_eq!(server.at("/srv/a"), ("edited".into(), 1000, 33, 0o640));
+            upload_over(&fs, &local, "/srv/a").await.unwrap();
+            assert_eq!(server.at("/srv/a"), ("new".into(), 1000, 33, 0o640));
+            assert_eq!(server.paths(), ["/srv/a"], "nothing left");
+        });
+        let _ = std::fs::remove_file(local);
+    }
+
+    #[test]
+    fn someone_elses_file_stays_theirs_when_edited() {
+        let local = local_new("theirs");
+        crate::runtime().block_on(async {
+            let server = FakeServer::new(1000, &[1000, 33]);
+            server.file("/srv/a", "a longer text", 1001, 33, 0o6775);
+            let fs = server.connect().await;
+            fs.write_text("/srv/a", "edited").await.unwrap();
+            assert_eq!(server.at("/srv/a"), ("edited".into(), 1001, 33, 0o6775));
+            assert_eq!(server.paths(), ["/srv/a"], "nothing left");
+            // An upload is not written into the file, as it can stop part
+            // way. It keeps the group, and no longer runs as the owner.
+            upload_over(&fs, &local, "/srv/a").await.unwrap();
+            assert_eq!(server.at("/srv/a"), ("new".into(), 1000, 33, 0o775));
+
+            // One this login may only read is not taken over.
+            server.file("/srv/b", "theirs", 1001, 1001, 0o644);
+            assert!(fs.write_text("/srv/b", "edited").await.is_err());
+            assert_eq!(server.at("/srv/b"), ("theirs".into(), 1001, 1001, 0o644));
+            assert_eq!(server.paths(), ["/srv/a", "/srv/b"], "nothing left");
+        });
+        let _ = std::fs::remove_file(local);
     }
 
     #[test]
