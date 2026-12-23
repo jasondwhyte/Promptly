@@ -10,7 +10,6 @@ import '../settings/settings_providers.dart';
 import '../snippets/repositories.dart';
 import '../snippets/run_snippet.dart';
 import 'desktop_actions.dart';
-import 'workspace.dart';
 
 /// One thing the palette can do.
 class PaletteItem {
@@ -26,7 +25,11 @@ class PaletteItem {
 /// Everything the palette offers right now, hosts and snippets first.
 List<PaletteItem> paletteItems(BuildContext context, WidgetRef ref) {
   final actions = DesktopActions(context, ref);
-  final focused = ref.read(focusedSessionProvider);
+  final live = liveSessions(ref);
+  // A snippet runs in the terminal being looked at, or in the only one there
+  // is, and its item says which. Otherwise picking it asks.
+  final seen = actions.onScreen;
+  final target = live.contains(seen) ? seen : (live.length == 1 ? live.single : null);
   final items = <PaletteItem>[];
   for (final h in ref.read(hostsProvider)) {
     items.add(PaletteItem(
@@ -40,10 +43,14 @@ List<PaletteItem> paletteItems(BuildContext context, WidgetRef ref) {
   for (final s in ref.read(snippetsProvider)) {
     items.add(PaletteItem(
       key: 'snippet-${s.id}',
-      label: 'Run snippet ${s.label}',
+      label: target != null
+          ? 'Run snippet ${s.label} in ${target.label}'
+          : 'Run snippet ${s.label}${live.isEmpty ? '' : '…'}',
       hint: s.firstLine,
       icon: Icons.code,
-      run: () => runSnippetInSession(context, ref, s, session: focused),
+      // Sessions can end while the palette is open. One that was not named
+      // is still asked for.
+      run: () => runSnippetInSession(context, ref, s, session: target, ask: target == null),
     ));
   }
   items.addAll([

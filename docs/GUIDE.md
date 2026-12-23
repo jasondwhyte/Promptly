@@ -532,7 +532,7 @@ Press Ctrl+Shift+B, or click the panel button at the left of the tab strip, to s
 Press Ctrl+Shift+P to open the command palette, then type a few letters of what you want and press Enter. It can:
 
 - Connect to any host (`Connect to web-1`).
-- Run any snippet in the focused session.
+- Run any snippet in the session you're looking at (`Run snippet Disk space in web-1`). From another screen, with more than one session open, Promptly asks which one.
 - Open a new tab, split, close a pane, or show the hosts panel.
 - Find in the session, open its files or port forwards, or reconnect it.
 - Go to any tab of the app, add a host or a snippet, or open sync settings.
