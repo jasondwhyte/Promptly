@@ -70,13 +70,33 @@ class DesktopActions {
 
   void find() => ref.read(findRequestProvider.notifier).request();
 
+  /// The focused session while its terminal can be seen: the Sessions tab
+  /// is showing and no dialog is over it. The menus and shortcuts work on
+  /// every screen, and must not reach into a terminal behind the one shown.
+  SessionEntry? get _onScreen {
+    final path = GoRouter.of(context).routerDelegate.currentConfiguration.uri.path;
+    final covered = !(ModalRoute.isCurrentOf(context) ?? true);
+    return !covered && RegExp(r'^/sessions(/\d+)?$').hasMatch(path) ? focused : null;
+  }
+
+  /// Hands [intent] to the text field being typed in. False when the focus
+  /// is somewhere else.
+  bool _toTextField(Intent intent) {
+    final focus = primaryFocus?.context;
+    if (focus?.findAncestorStateOfType<EditableTextState>() == null) return false;
+    Actions.maybeInvoke(focus!, intent);
+    return true;
+  }
+
   Future<void> copy() async {
-    final text = focused?.controller?.selectionText();
+    if (_toTextField(CopySelectionTextIntent.copy)) return;
+    final text = _onScreen?.controller?.selectionText();
     if (text != null && text.isNotEmpty) await Clipboard.setData(ClipboardData(text: text));
   }
 
   Future<void> paste() async {
-    final c = focused?.controller;
+    if (_toTextField(const PasteTextIntent(SelectionChangedCause.keyboard))) return;
+    final c = _onScreen?.controller;
     if (c == null) return;
     final data = await Clipboard.getData(Clipboard.kTextPlain);
     var text = data?.text;
