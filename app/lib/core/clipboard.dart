@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show defaultTargetPlatform, TargetPlatform;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
@@ -20,8 +21,11 @@ AppLifecycleListener? _lifecycle;
 /// secret is taken off when Promptly comes back instead. Clipboard managers
 /// may keep their own copy, and a Promptly that is closed can't tidy up;
 /// this is about the next paste.
+///
+/// On Android the copy is marked as sensitive, so the preview the system
+/// shows and the keyboard's suggestions hide it.
 Future<void> copySecret(String text) async {
-  await Clipboard.setData(ClipboardData(text: text));
+  if (!await _copySensitive(text)) await Clipboard.setData(ClipboardData(text: text));
   _pending = text;
   _timer?.cancel();
   _timer = Timer(secretClipboardTime, () {
@@ -31,6 +35,21 @@ Future<void> copySecret(String text) async {
   _lifecycle ??= AppLifecycleListener(onResume: () {
     if (_timer == null) _tidy();
   });
+}
+
+const _channel = MethodChannel('dev.promptly/clipboard');
+
+/// Whether Android took the text, marked as sensitive.
+Future<bool> _copySensitive(String text) async {
+  if (defaultTargetPlatform != TargetPlatform.android) return false;
+  try {
+    await _channel.invokeMethod<void>('copySensitive', text);
+    return true;
+  } on PlatformException {
+    return false;
+  } on MissingPluginException {
+    return false;
+  }
 }
 
 /// Clear the clipboard if it still holds the secret. When it can't be read,

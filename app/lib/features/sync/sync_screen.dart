@@ -837,11 +837,17 @@ class _ConfiguredView extends ConsumerWidget {
         ),
       );
 
-  /// Shows a note while [context] is still on screen; after that the
-  /// person has moved on and there is nowhere to show it.
-  void Function(String) _failNote(BuildContext context) => (message) {
-        if (context.mounted) notYet(context, message);
-      };
+  /// Shows a note on whichever screen the person is on by then: a re-key or
+  /// a removal goes on after they leave this one, and its failure matters.
+  void Function(String) _failNote(BuildContext context) {
+    final messenger = ScaffoldMessenger.of(context);
+    return (message) {
+      if (!messenger.mounted) return;
+      messenger
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text(message)));
+    };
+  }
 
   Future<void> _rotate(void Function(String) fail, Engine engine, PendingRecovery pending, String passphrase) async {
     try {

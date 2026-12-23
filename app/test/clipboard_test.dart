@@ -3,6 +3,8 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:promptly/core/clipboard.dart';
 
+import 'widget_test.dart' show withoutAndroid;
+
 void main() {
   /// A clipboard that, like Android 10 and later, can't be read while the app
   /// is away: reads give nothing, or fail.
@@ -27,6 +29,7 @@ void main() {
       return null;
     });
     addTearDown(() => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, null));
+    withoutAndroid(tester);
   }
 
   void lifecycle(WidgetTester tester, List<AppLifecycleState> states) {
@@ -54,6 +57,23 @@ void main() {
 
     back(tester);
     await tester.pump();
+    expect(copied, '');
+  });
+
+  testWidgets('on Android the secret is marked as sensitive, and still taken off', (tester) async {
+    fakeClipboard(tester);
+    const channel = MethodChannel('dev.promptly/clipboard');
+    final calls = <String>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call.method);
+      copied = call.arguments as String;
+      return null;
+    });
+    addTearDown(() => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, null));
+    await copySecret('recovery-code');
+    expect(calls, ['copySensitive']);
+    expect(copied, 'recovery-code');
+    await tester.pump(secretClipboardTime);
     expect(copied, '');
   });
 

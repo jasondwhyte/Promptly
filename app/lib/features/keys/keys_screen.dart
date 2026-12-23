@@ -357,11 +357,18 @@ class _ImportDialogState extends ConsumerState<_ImportDialog> {
   }
 
   Future<void> _pickFile() async {
-    final picked = await ref.read(filePickerProvider)(label: 'Private keys', extensions: const ['ppk', 'pem', 'key']);
+    final PickedTextFile? picked;
+    try {
+      picked = await ref.read(filePickerProvider)(label: 'Private keys', extensions: const ['ppk', 'pem', 'key']);
+    } catch (e) {
+      if (mounted) setState(() => _error = 'Could not read the file: $e');
+      return;
+    }
     if (picked == null || !mounted) return;
+    final PickedTextFile(:name, :text) = picked;
     setState(() {
-      _key.text = picked.text;
-      if (_label.text.trim().isEmpty) _label.text = picked.name.replaceAll(RegExp(r'\.(ppk|pem|key)$'), '');
+      _key.text = text;
+      if (_label.text.trim().isEmpty) _label.text = name.replaceAll(RegExp(r'\.(ppk|pem|key)$'), '');
       _error = null;
     });
   }

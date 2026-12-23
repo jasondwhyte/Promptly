@@ -149,6 +149,8 @@ void main() {
     expect(localFileName('CON'), 'download-CON');
     expect(localFileName('lpt1.txt'), 'download-lpt1.txt');
     expect(localFileName('console.log'), 'console.log');
+    // Shown as "photo_exe.jpg" if the character that turns the text stays.
+    expect(localFileName('photo_\u202Egpj.exe'), 'photo__gpj.exe');
   });
 
   testWidgets('an upload in progress shows how far it has got and can be cancelled', (tester) async {
