@@ -866,7 +866,7 @@ Open sessions change as you tap. Choose a monospaced font: in any other, the col
 | | **Lock Promptly** | Asks the same when Promptly opens, and when you come back to it after the time below. Off by default. If the device's screen lock is later turned off, Promptly stays locked until it's back. |
 | | **Ask again** | How long a check lasts before keys ask again, and how long Promptly can be away before it locks: every time, or after 1, 5, 15 or 60 minutes. 5 minutes by default. |
 | | | Turning either lock off, asking less often, or removing the app passcode asks first, so someone holding your unlocked device can't simply switch them off. |
-| | **App passcode** | Only on computers with no fingerprint or PIN check that apps can use (Linux). Sets a passcode Promptly asks for instead. It's stored only as a hash, on that computer. |
+| | **App passcode** | Only on computers with no fingerprint or PIN check that apps can use (Linux). Sets a passcode Promptly asks for instead. It's stored only as a hash, on that computer. After five wrong passcodes in a row Promptly makes you wait before the next one: 30 seconds at first, and up to 15 minutes. |
 | | | If Promptly can't keep your data encrypted on this device, a warning at the top of this section says why and what to do. |
 | **Hosts** | **Show which hosts are up** | Shows a reachability dot beside each host, checked once a minute. Off by default. |
 | **Sync** | | Sets up the vault, or shows its status. See [chapter 14](#14-sync). |

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:material_ui/material_ui.dart' hide LockState;
 import 'package:flutter/services.dart';
@@ -101,6 +102,62 @@ void main() {
     await tester.tap(find.byKey(const Key('app-passcode-ok')));
     await tester.pumpAndSettle();
     expect(find.text('Promptly is locked'), findsNothing);
+  });
+
+  testWidgets('after five wrong passcodes it waits, over a restart too', (tester) async {
+    final engine = FakeEngine()
+      ..settings['app_lock'] = 'true'
+      ..settings['app_passcode'] = '"hash:2468"';
+    Future<void> open() async {
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpWidget(appWith(engine, authenticator: FakeAuthenticator(system: false)));
+      await tester.pump();
+      await tester.pump();
+    }
+
+    Future<void> type(String passcode) async {
+      await tester.enterText(find.byKey(const Key('app-passcode')), passcode);
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pump();
+      await tester.pump();
+    }
+
+    // As if the last wrong one was typed this long ago.
+    void ago(int misses, Duration time) => engine.settings['app_passcode_misses'] =
+        jsonEncode({'count': misses, 'last': DateTime.now().subtract(time).millisecondsSinceEpoch});
+
+    await open();
+    for (var i = 0; i < 4; i++) {
+      await type('111$i');
+      expect(find.text('That is not the passcode.'), findsOneWidget);
+    }
+    await type('1114');
+    expect(find.textContaining('Too many wrong passcodes. Try again in '), findsOneWidget);
+    await type('2468');
+    expect(find.text('Promptly is locked'), findsOneWidget, reason: 'the right one is not looked at either');
+
+    await open();
+    expect(find.textContaining('Too many wrong passcodes.'), findsOneWidget);
+    ago(5, const Duration(seconds: 31));
+    await open();
+    expect(find.textContaining('Too many wrong passcodes.'), findsNothing);
+    await type('1115');
+    expect(find.text('Too many wrong passcodes. Try again in 1 minute.'), findsOneWidget);
+
+    ago(8, const Duration(minutes: 14));
+    await open();
+    expect(find.text('Too many wrong passcodes. Try again in 1 minute.'), findsOneWidget);
+    // The clock was turned back a day: a wait of its own length, not a day.
+    ago(6, const Duration(days: -1));
+    await open();
+    expect(find.text('Too many wrong passcodes. Try again in 1 minute.'), findsOneWidget);
+
+    ago(8, const Duration(minutes: 16));
+    await open();
+    await type('2468');
+    await tester.pumpAndSettle();
+    expect(find.text('Promptly is locked'), findsNothing);
+    expect(jsonDecode(engine.settings['app_passcode_misses']!)['count'], 0);
   });
 
   test('a connection with a key waits for the unlock, and a refusal stops it', () async {
