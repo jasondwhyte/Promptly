@@ -173,6 +173,9 @@ pub struct SshEvent {
     pub error_title: Option<String>,
     /// For `Failed`: one line on what to try.
     pub error_hint: Option<String>,
+    /// For `Failed`: the same connection may work a little later, so a
+    /// dropped session can try again by itself.
+    pub may_pass: bool,
 }
 
 impl SshEvent {
@@ -190,6 +193,7 @@ impl SshEvent {
             error: None,
             error_title: None,
             error_hint: None,
+            may_pass: false,
         }
     }
 }
@@ -358,6 +362,7 @@ pub fn ssh_connect_events(attempt_id: u32, sink: StreamSink<SshEvent>) -> anyhow
                 e.error = Some(err.to_string());
                 e.error_title = Some(plain.title);
                 e.error_hint = Some(plain.hint);
+                e.may_pass = err.may_pass();
                 attempt.emit(e);
             }
         }

@@ -43,7 +43,9 @@ Keystore: $OUT
 app/android/key.properties now points at it, so a local
 \`flutter build apk --release\` signs with the upload key.
 
-For CI, add these repository secrets (Settings, Secrets and variables, Actions):
+For releases on GitHub: under Settings, Environments, open "release" (make it
+if it is not there), let only tags named v* use it, and add these to its
+secrets, not to the repository's, which every branch's build can read:
   ANDROID_KEYSTORE_BASE64   the file, base64 encoded:  base64 -w0 $OUT
   ANDROID_KEYSTORE_PASSWORD the password you just chose
   ANDROID_KEY_ALIAS         $ALIAS

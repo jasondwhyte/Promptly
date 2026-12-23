@@ -1022,6 +1022,38 @@ void main() {
     controller.dispose();
   });
 
+  testWidgets('Enter from an input method is sent once, whichever way it comes', (tester) async {
+    final engine = RecordingEngine();
+    final controller = TerminalController(engine: engine, id: 1, label: 'test');
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildPromptlyTheme(Brightness.dark),
+        home: Scaffold(body: TerminalView(controller: controller, imeInput: true)),
+      ),
+    );
+    await tester.pump();
+    final client = tester.state(find.byType(TerminalView)) as DeltaTextInputClient;
+    // Android sends the action alone. The others send the line break as
+    // typed text, and then the action.
+    if (defaultTargetPlatform != TargetPlatform.android) {
+      client.updateEditingValueWithDeltas([
+        const TextEditingDeltaInsertion(
+          oldText: ' ',
+          textInserted: '\n',
+          insertionOffset: 1,
+          selection: TextSelection.collapsed(offset: 2),
+          composing: TextRange.empty,
+        ),
+      ]);
+    }
+    await tester.testTextInput.receiveAction(TextInputAction.newline);
+    await tester.pump();
+    expect(engine.written, [
+      [13],
+    ]);
+    controller.dispose();
+  }, variant: TargetPlatformVariant.all(excluding: {TargetPlatform.fuchsia}));
+
   testWidgets('the soft keyboard types into the session, Enter is Return, sticky Ctrl makes control bytes', (
     tester,
   ) async {

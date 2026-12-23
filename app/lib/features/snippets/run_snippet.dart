@@ -73,6 +73,9 @@ class _VariablesDialogState extends State<_VariablesDialog> {
               TextField(
                 key: Key('var-$name'),
                 controller: _fields[name],
+                autocorrect: false,
+                smartDashesType: SmartDashesType.disabled,
+                smartQuotesType: SmartQuotesType.disabled,
                 autofocus: name == widget.names.first,
                 style: monoStyle(context, size: 14),
                 decoration: InputDecoration(
@@ -105,8 +108,15 @@ List<SessionEntry> liveSessions(WidgetRef ref) => [
 
 /// Run a snippet in a live session: the one given, the only one open, or
 /// one picked from a list. The command is pasted and followed by Enter, and
-/// the session is brought on screen.
-Future<void> runSnippetInSession(BuildContext context, WidgetRef ref, Snippet snippet, {SessionEntry? session}) async {
+/// the session is brought on screen. With [ask], the list comes up even when
+/// only one is open: for a caller that has said it would.
+Future<void> runSnippetInSession(
+  BuildContext context,
+  WidgetRef ref,
+  Snippet snippet, {
+  SessionEntry? session,
+  bool ask = false,
+}) async {
   final manager = ref.read(sessionManagerProvider.notifier);
   var target = session;
   if (target == null) {
@@ -117,7 +127,7 @@ Future<void> runSnippetInSession(BuildContext context, WidgetRef ref, Snippet sn
       );
       return;
     }
-    target = live.length == 1 ? live.single : await _pickSession(context, live);
+    target = live.length == 1 && !ask ? live.single : await _pickSession(context, live);
     if (target == null || !context.mounted) return;
   }
   final values = await askVariables(context, snippet);
