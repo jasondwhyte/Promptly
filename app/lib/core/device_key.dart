@@ -9,14 +9,22 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 abstract class KeySlot {
   Future<String?> read();
   Future<void> write(String value);
+
+  /// Write [value] over whatever is there, also what can't be read.
+  Future<void> replace(String value);
+
+  Future<void> clear();
 }
 
 /// The platform's secure storage: Keychain, Keystore, Credential Manager or
 /// the Secret Service.
 class SecureStorageSlot implements KeySlot {
-  const SecureStorageSlot();
+  const SecureStorageSlot() : _name = 'promptly-device-key';
 
-  static const _name = 'promptly-device-key';
+  /// Beside the real one, to find out whether the storage keeps a key.
+  const SecureStorageSlot.trial() : _name = 'promptly-device-key-trial';
+
+  final String _name;
 
   // The legacy login keychain on macOS: the data protection keychain needs a
   // provisioning profile, which an unsigned build does not have.
@@ -34,6 +42,22 @@ class SecureStorageSlot implements KeySlot {
 
   @override
   Future<void> write(String value) => _storage.write(key: _name, value: value);
+
+  @override
+  Future<void> replace(String value) async {
+    // Here the old value is given up, so on Android the plugin may clear a
+    // storage whose own key is gone, which is the only way to use it again.
+    const android = AndroidOptions(resetOnError: true);
+    try {
+      await _storage.delete(key: _name, aOptions: android);
+    } catch (_) {
+      // Then writing over it may still work.
+    }
+    await _storage.write(key: _name, value: value, aOptions: android);
+  }
+
+  @override
+  Future<void> clear() => _storage.delete(key: _name);
 }
 
 /// What became of the device key at startup.
@@ -71,9 +95,13 @@ class DeviceKeyRefused extends DeviceKey {
 /// database encrypted with one has lost or hidden it (a dismissed keyring
 /// prompt, another keyring), so that is refused too: a new key, or none,
 /// would set the database aside and the app would start empty.
+///
+/// If starting over stopped halfway, with the old database set aside and no
+/// new one begun, a new key can be made, but going on with none is refused.
 Future<DeviceKey> loadDeviceKey({KeySlot slot = const SecureStorageSlot(), bool? linux, String? dataDir}) async {
   final sealed = dataDir != null && hasEncryptedDatabase(dataDir);
-  final noStorage = (linux ?? Platform.isLinux) && !sealed ? const DeviceKeyNoStorage() : const DeviceKeyRefused();
+  final hadKey = sealed || (dataDir != null && _onlySetAside(dataDir));
+  final noStorage = (linux ?? Platform.isLinux) && !hadKey ? const DeviceKeyNoStorage() : const DeviceKeyRefused();
   String? existing;
   try {
     existing = await slot.read();
@@ -90,11 +118,38 @@ Future<DeviceKey> loadDeviceKey({KeySlot slot = const SecureStorageSlot(), bool?
     return const DeviceKeyRefused();
   }
   if (sealed) return const DeviceKeyRefused();
+  return _makeKey(slot, slot.write, noStorage);
+}
+
+/// Start over with a new key in [slot], once the old one is lost for good.
+/// [putAside] moves what the old one encrypted out of the way.
+///
+/// The storage first has to keep a key in [trial]. If it doesn't, nothing is
+/// moved or written over and this is refused, on Linux too: someone who had
+/// their data encrypted must not go on without it unasked. If the storage
+/// fails only after that, [loadDeviceKey] sees to it.
+Future<DeviceKey> startOverWithNewKey(
+  Future<void> Function() putAside, {
+  KeySlot slot = const SecureStorageSlot(),
+  KeySlot trial = const SecureStorageSlot.trial(),
+}) async {
+  const refused = DeviceKeyRefused();
+  if (await _makeKey(trial, trial.replace, refused) is! DeviceKeyReady) return refused;
+  try {
+    await trial.clear();
+  } catch (_) {
+    // It opens nothing, so it may stay.
+  }
+  await putAside();
+  return _makeKey(slot, slot.replace, refused);
+}
+
+Future<DeviceKey> _makeKey(KeySlot slot, Future<void> Function(String) write, DeviceKey noStorage) async {
   final rnd = Random.secure();
   final key = Uint8List.fromList(List.generate(32, (_) => rnd.nextInt(256)));
   final encoded = base64Encode(key);
   try {
-    await slot.write(encoded);
+    await write(encoded);
     // Some stores report success without keeping the value; a key that is
     // not there next launch would lock every secret away.
     if (await slot.read() != encoded) return noStorage;
@@ -102,6 +157,19 @@ Future<DeviceKey> loadDeviceKey({KeySlot slot = const SecureStorageSlot(), bool?
     return noStorage;
   }
   return DeviceKeyReady(key);
+}
+
+/// Whether the only database in [dataDir] is one the engine set aside
+/// because its key is lost.
+bool _onlySetAside(String dataDir) {
+  final dir = Directory(dataDir);
+  final db = File('$dataDir${Platform.pathSeparator}promptly.db');
+  try {
+    if (!dir.existsSync() || (db.existsSync() && db.lengthSync() > 0)) return false;
+    return dir.listSync().any((e) => e.path.split(Platform.pathSeparator).last.startsWith('promptly.db.unreadable-'));
+  } catch (_) {
+    return false;
+  }
 }
 
 /// Whether [dataDir] holds a database encrypted with a device key: one
