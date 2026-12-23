@@ -367,6 +367,11 @@ impl RemoteFs {
                 )));
             }
         }
+        if existing.as_ref().is_some_and(|m| m.is_dir()) {
+            return Err(SftpError::NoSubsystem(format!(
+                "{remote} was left as it was: it is a folder, not a file."
+            )));
+        }
         let remote = staging.target(remote);
         let part = staging.part(remote);
         // Made new, so nothing already there (or a link to somewhere else)
@@ -1083,6 +1088,26 @@ mod tests {
             let err = upload_over(&fs, &local, "/on/site").await.unwrap_err();
             assert!(err.to_string().contains("left as it was"), "{err}");
             assert!(is_link());
+        });
+        let _ = std::fs::remove_file(local);
+    }
+
+    #[test]
+    fn a_folder_is_never_replaced_with_a_file() {
+        let local = local_new("folder");
+        let server = FakeServer::new(1000, &[1000]);
+        server.folder("/srv/releases/4", 1000, 1000);
+        server.link("/srv/current", "/srv/releases/4");
+        let before = server.0.lock().unwrap().nodes.clone();
+        crate::runtime().block_on(async {
+            let fs = server.connect().await;
+            for path in ["/srv/current", "/srv/releases/4"] {
+                let err = upload_over(&fs, &local, path).await.unwrap_err();
+                assert!(err.to_string().contains("it is a folder"), "{err}");
+                let err = fs.write_text(path, "edited").await.unwrap_err();
+                assert!(err.to_string().contains("it is a folder"), "{err}");
+                assert_eq!(server.0.lock().unwrap().nodes, before, "{path}");
+            }
         });
         let _ = std::fs::remove_file(local);
     }

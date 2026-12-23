@@ -1,6 +1,6 @@
 //! An SFTP server in memory, for tests that need what a real one would only
-//! give to root: files that belong to other people. It knows files and
-//! symlinks by their full path; folders are taken to be there.
+//! give to root: files that belong to other people. It knows everything by
+//! its full path; the folders things are in are taken to be there.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -16,6 +16,7 @@ use super::RemoteFs;
 pub enum Kind {
     File(String),
     Link(String),
+    Folder,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,6 +33,7 @@ impl Node {
         let (kind, size) = match &self.kind {
             Kind::File(text) => (0o100_000, text.len()),
             Kind::Link(to) => (0o120_000, to.len()),
+            Kind::Folder => (0o040_000, 0),
         };
         FileAttributes {
             size: Some(size as u64),
@@ -83,6 +85,16 @@ impl FakeServer {
             uid: 0,
             gid: 0,
             mode: 0o777,
+        };
+        self.0.lock().unwrap().nodes.insert(path.into(), node);
+    }
+
+    pub fn folder(&self, path: &str, uid: u32, gid: u32) {
+        let node = Node {
+            kind: Kind::Folder,
+            uid,
+            gid,
+            mode: 0o755,
         };
         self.0.lock().unwrap().nodes.insert(path.into(), node);
     }
@@ -274,10 +286,11 @@ impl russh_sftp::server::Handler for FakeServer {
 
     async fn remove(&mut self, id: u32, filename: String) -> Result<Status, StatusCode> {
         let mut disk = self.0.lock().unwrap();
-        disk.nodes
-            .remove(&filename)
-            .map(|_| ok(id))
-            .ok_or(StatusCode::NoSuchFile)
+        if disk.node(&filename)?.kind == Kind::Folder {
+            return Err(StatusCode::Failure);
+        }
+        disk.nodes.remove(&filename);
+        Ok(ok(id))
     }
 
     async fn rename(
