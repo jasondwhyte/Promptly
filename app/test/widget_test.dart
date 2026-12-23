@@ -26,7 +26,7 @@ import 'package:promptly/features/terminal/terminal_fonts.dart';
 import 'package:promptly/features/terminal/keyboard_bar.dart';
 import 'package:promptly/features/terminal/terminal_view.dart';
 import 'package:promptly/features/sessions/session_body.dart';
-import 'package:promptly/features/sessions/session_manager.dart' show SessionManager;
+import 'package:promptly/features/sessions/session_manager.dart' show SessionManager, sessionManagerProvider;
 import 'package:promptly/features/sessions/sessions_in_background.dart';
 import 'package:promptly/features/sessions/session_thumbnail.dart';
 import 'package:promptly/features/sessions/status_dot.dart';
@@ -314,6 +314,7 @@ class FakeEngine implements Engine {
         hostKey: null,
         secretPrompt: null,
         secretForKey: false,
+        mayPass: false,
         kbName: null,
         kbInstructions: null,
         kbPrompts: null,
@@ -334,12 +335,12 @@ class FakeEngine implements Engine {
     if (holdConnects) {
       final events = StreamController<SshEvent>();
       _held[attemptId] = events;
-      events.add(const SshEvent(kind: SshEventKind.progress, step: SshStep.connecting, secretForKey: false));
+      events.add(const SshEvent(kind: SshEventKind.progress, step: SshStep.connecting, secretForKey: false, mayPass: false));
       return events.stream;
     }
     if (failWith case final fail?) {
       return Stream.fromIterable([
-        const SshEvent(kind: SshEventKind.progress, step: SshStep.connecting, secretForKey: false),
+        const SshEvent(kind: SshEventKind.progress, step: SshStep.connecting, secretForKey: false, mayPass: false),
         fail,
       ]);
     }
@@ -351,6 +352,7 @@ class FakeEngine implements Engine {
       hostKey: null,
       secretPrompt: null,
       secretForKey: false,
+      mayPass: false,
       kbName: null,
       kbInstructions: null,
       kbPrompts: null,
@@ -370,6 +372,7 @@ class FakeEngine implements Engine {
           hostKey: null,
           secretPrompt: 'Passphrase for the private key',
           secretForKey: true,
+          mayPass: false,
           kbName: null,
           kbInstructions: null,
           kbPrompts: null,
@@ -1215,6 +1218,21 @@ class MemoryFs extends Fs {
   Future<void> chmod(String path, int mode) async => calls.add('chmod $path');
 }
 
+/// Commands run on hosts end when a test says so.
+class SlowExecEngine extends FakeEngine {
+  final started = <String>[];
+  final pending = <String, Completer<SshExecResult>>{};
+
+  void finish(String host) =>
+      pending.remove(host)!.complete(const SshExecResult(output: 'up', exitCode: 0, timedOut: false, error: null));
+
+  @override
+  Future<SshExecResult> sshExec(SshConnectRequest request, String command, int timeoutSeconds) {
+    started.add(request.host);
+    return (pending[request.host] = Completer()).future;
+  }
+}
+
 /// A desktop-sized window, so the Sessions tab shows the workspace and the
 /// menu bar appears. Reset after the test.
 void desktopWindow(WidgetTester tester) {
@@ -1248,6 +1266,46 @@ WorkspaceState workspaceOf(WidgetTester tester) =>
 
 String snippetJson(String id, String label, String command, {String variables = '[]'}) =>
     '{"id":"$id","label":"$label","command":"$command","tags":[],"variables":$variables}';
+
+/// Its server answers with another host key from the second connection on.
+class _ChangedKeyEngine extends FakeEngine {
+  final answers = <bool>[];
+  final Map<int, StreamController<SshEvent>> _asking = {};
+
+  @override
+  Stream<SshEvent> sshConnectEvents(int attemptId) {
+    if (attemptId < 2) return super.sshConnectEvents(attemptId);
+    final events = _asking[attemptId] = StreamController<SshEvent>();
+    events.add(const SshEvent(
+      kind: SshEventKind.hostKey,
+      secretForKey: false,
+      mayPass: false,
+      hostKey: SshHostKey(
+        host: 'web-1',
+        port: 22,
+        algorithm: 'ED25519',
+        bits: 256,
+        fingerprint: 'SHA256:other',
+        publicKey: 'ssh-ed25519 AAAA',
+        randomart: '',
+        status: SshHostKeyStatus.changed,
+      ),
+    ));
+    return events.stream;
+  }
+
+  @override
+  void sshAnswerHostKey(int attemptId, bool trust) {
+    answers.add(trust);
+    _asking[attemptId]?.add(const SshEvent(
+      kind: SshEventKind.failed,
+      secretForKey: false,
+      mayPass: false,
+      error: 'the host key was not accepted',
+      errorTitle: 'The host key changed',
+    ));
+  }
+}
 
 void main() {
   testWidgets('shell shows the five tabs and starts on Hosts', (tester) async {
@@ -1680,6 +1738,101 @@ void main() {
     expect(engine.requests.last.reattachSessionId, 7);
   });
 
+  group('reconnecting stops at a no', () {
+    const wait = Duration(milliseconds: 50);
+
+    /// A session whose connection has just dropped, waiting for its first try.
+    Future<void> drop(WidgetTester tester, FakeEngine engine) async {
+      engine
+        ..connectedSessionId = 7
+        ..dropAfterFrame = true;
+      await tester.pumpWidget(app(engine));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).first, 'deploy@web-1');
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Connect'));
+      await tester.pump();
+      await tester.pump(wait);
+      expect(find.text('Connection dropped'), findsOneWidget);
+    }
+
+    /// Long enough for every try there could be.
+    Future<void> outlast(WidgetTester tester) async {
+      for (var i = 0; i < 50; i++) {
+        await tester.pump(const Duration(seconds: 5));
+      }
+    }
+
+    testWidgets('a changed host key that is refused is asked about once', (tester) async {
+      final engine = _ChangedKeyEngine();
+      await drop(tester, engine);
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump(wait);
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(engine.requests, hasLength(2));
+      await tester.tap(find.text('Disconnect').hitTestable());
+      await tester.pump(wait);
+      await outlast(tester);
+      expect(engine.answers, [false]);
+      expect(engine.requests, hasLength(2), reason: 'refused means refused');
+      expect(find.text('Connection dropped'), findsNothing);
+      expect(find.textContaining('Stopped reconnecting: The host key changed'), findsOneWidget);
+      expect(find.text('Reconnect'), findsOneWidget, reason: 'by hand it can still be tried');
+    });
+
+    testWidgets('a login the server rejects is not sent again', (tester) async {
+      final engine = FakeEngine();
+      await drop(tester, engine);
+      engine.failWith = const SshEvent(
+        kind: SshEventKind.failed,
+        secretForKey: false,
+        mayPass: false,
+        error: 'authentication failed',
+        errorTitle: 'The server rejected the login',
+      );
+      await outlast(tester);
+      expect(engine.requests, hasLength(2), reason: 'more tries could lock the account');
+      expect(find.textContaining('Stopped reconnecting: The server rejected the login'), findsOneWidget);
+    });
+
+    testWidgets('coming back to the app does not start it again', (tester) async {
+      touchPlatformOverride = true;
+      addTearDown(() => touchPlatformOverride = null);
+      final engine = FakeEngine();
+      await drop(tester, engine);
+      engine.failWith = const SshEvent(
+        kind: SshEventKind.failed,
+        secretForKey: false,
+        mayPass: false,
+        error: 'authentication failed',
+      );
+      for (final state in [AppLifecycleState.inactive, AppLifecycleState.hidden, AppLifecycleState.paused]) {
+        tester.binding.handleAppLifecycleStateChanged(state);
+      }
+      await outlast(tester);
+      expect(engine.requests, hasLength(2));
+      for (final state in [AppLifecycleState.hidden, AppLifecycleState.inactive, AppLifecycleState.resumed]) {
+        tester.binding.handleAppLifecycleStateChanged(state);
+      }
+      await outlast(tester);
+      expect(engine.requests, hasLength(2));
+    });
+
+    testWidgets('a network that is still down is tried again', (tester) async {
+      final engine = FakeEngine();
+      await drop(tester, engine);
+      engine.failWith = const SshEvent(
+        kind: SshEventKind.failed,
+        secretForKey: false,
+        mayPass: true,
+        error: 'no route to host',
+      );
+      await outlast(tester);
+      expect(engine.requests, hasLength(1 + SessionManager.maxRetries));
+      expect(find.textContaining('Could not reconnect after ${SessionManager.maxRetries} tries'), findsOneWidget);
+    });
+  });
+
   group('phone sessions in the background', () {
     const dropped = TerminalEvent(kind: TerminalEventKind.exited, frame: null, clipboard: null, exitCode: null);
 
@@ -1754,7 +1907,7 @@ void main() {
       touchPlatformOverride = true;
       addTearDown(() => touchPlatformOverride = null);
       final engine = await connected(tester);
-      engine.failWith = const SshEvent(kind: SshEventKind.failed, secretForKey: false, error: 'no route to host');
+      engine.failWith = const SshEvent(kind: SshEventKind.failed, secretForKey: false, mayPass: true, error: 'no route to host');
       away(tester);
       engine.laterFrames.add(dropped);
       for (var i = 0; i < 50; i++) {
@@ -1771,6 +1924,29 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('deploy@web-1: ~'), findsOneWidget);
       expect(find.text('The connection ended.'), findsNothing, reason: 'live again');
+    });
+
+    testWidgets('one the server said no to while away is left alone on coming back', (tester) async {
+      touchPlatformOverride = true;
+      addTearDown(() => touchPlatformOverride = null);
+      final engine = await connected(tester);
+      engine.failWith = const SshEvent(
+        kind: SshEventKind.failed,
+        secretForKey: false,
+        mayPass: false,
+        error: 'authentication failed',
+      );
+      away(tester);
+      engine.laterFrames.add(dropped);
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(engine.requests, hasLength(2), reason: 'the login is sent once more');
+
+      back(tester);
+      await tester.pump(const Duration(seconds: 2));
+      expect(engine.requests, hasLength(2), reason: 'and not again on coming back');
+      expect(find.textContaining('Stopped reconnecting: '), findsOneWidget);
     });
 
     testWidgets('Stop is respected, and a computer coming to the front waits as before', (tester) async {
@@ -2774,6 +2950,49 @@ void main() {
     expect(find.textContaining('host key is trusted'), findsOneWidget);
   });
 
+  testWidgets('a snippet runs on eight hosts at a time, and on every host in the end', (tester) async {
+    tester.view.physicalSize = const Size(1000, 2000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final engine = SlowExecEngine();
+    engine.records['hosts'] = {
+      for (var i = 10; i < 20; i++) 'h$i': hostJson('h$i', 'web-$i', auth: '{"kind":"agent"}'),
+    };
+    engine.records['snippets'] = {'s1': snippetJson('s1', 'Uptime', 'uptime')};
+    await tester.pumpWidget(app(engine));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Snippets').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Snippet actions'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Run on hosts…'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('run-select-all')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('run-on-hosts-go')));
+    await tester.pump();
+    expect(engine.started, [for (var i = 10; i < 18; i++) 'web-$i.example']);
+    expect(find.text('Waiting for its turn…'), findsNWidgets(2));
+
+    engine.finish('web-13.example');
+    await tester.pump();
+    await tester.pump();
+    expect(engine.started.last, 'web-18.example');
+    expect(find.text('Waiting for its turn…'), findsOneWidget);
+    expect(find.text('Exit 0'), findsOneWidget);
+
+    // Leaving the screen does not leave the last host out.
+    await tester.tap(find.byTooltip('Back'));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    engine.finish('web-10.example');
+    await tester.pump();
+    expect(engine.started.last, 'web-19.example');
+    expect(engine.started, hasLength(10));
+    [...engine.pending.keys].forEach(engine.finish);
+    await tester.pumpAndSettle();
+  });
+
   testWidgets('Ctrl+Shift+F opens the search bar, which counts matches and closes with Escape', (tester) async {
     final engine = FakeEngine()..connectedSessionId = 7;
     await tester.pumpWidget(app(engine));
@@ -3699,6 +3918,12 @@ void main() {
     final save = find.byKey(const Key('editor-save'));
     expect(tester.widget<FilledButton>(save).enabled, isFalse, reason: 'nothing to save yet');
 
+    final text = tester.widget<TextField>(find.byKey(const Key('editor-text')));
+    expect(
+      (text.autocorrect, text.smartQuotesType, text.smartDashesType),
+      (false, SmartQuotesType.disabled, SmartDashesType.disabled),
+      reason: 'a config file keeps what is typed',
+    );
     await tester.enterText(find.byKey(const Key('editor-text')), 'hello\nthere\n');
     await tester.pumpAndSettle();
     expect(find.text('edited'), findsOneWidget);
@@ -3718,6 +3943,42 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('editor-text')), findsNothing);
     expect(engine.remoteText['/home/ops/notes.txt'], 'hello\nthere\n', reason: 'the discarded text was not written');
+  });
+
+  testWidgets('sessions opened in a narrow window each get a tab when it widens', (tester) async {
+    desktopWindow(tester);
+    tester.view.physicalSize = const Size(800, 900);
+    final engine = FakeEngine()
+      ..connectedSessionId = 7
+      ..records['hosts'] = {for (final n in ['1', '2', '3']) 'h$n': hostJson('h$n', 'web-$n')};
+    await tester.pumpWidget(app(engine));
+    await tester.pumpAndSettle();
+    for (final n in ['1', '2', '3']) {
+      await tester.tap(find.text('Hosts').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(Key('host-row-h$n')));
+      await tester.pumpAndSettle();
+    }
+    final container = ProviderScope.containerOf(tester.element(find.byType(SessionBody)));
+    final ids = [for (final e in container.read(sessionManagerProvider)) e.id];
+    expect(ids, hasLength(3));
+    final viewed = tester.widget<SessionBody>(find.byType(SessionBody)).entry.id;
+
+    tester.view.physicalSize = const Size(1400, 900);
+    await tester.pumpAndSettle();
+    List<int?> shown() => [
+      for (final tab in container.read(workspaceProvider).tabs)
+        for (final leaf in tab.leaves) leaf.sessionId,
+    ];
+    expect(shown(), unorderedEquals(ids));
+    expect(container.read(focusedSessionProvider)?.id, viewed, reason: 'the one being looked at stays in front');
+
+    // Back and forth adds nothing twice.
+    tester.view.physicalSize = const Size(800, 900);
+    await tester.pumpAndSettle();
+    tester.view.physicalSize = const Size(1400, 900);
+    await tester.pumpAndSettle();
+    expect(shown(), unorderedEquals(ids));
   });
 
   testWidgets('on a phone the session has a keyboard bar whose keys type into the shell', (tester) async {
@@ -3765,6 +4026,7 @@ void main() {
       ..failWith = const SshEvent(
         kind: SshEventKind.failed,
         secretForKey: false,
+        mayPass: true,
         error: 'could not reach web-1.example on port 22: nothing is listening there',
         errorTitle: 'Nothing is answering on port 22',
         errorHint: 'Check the port number, and that the SSH server is running on web-1.example.',
@@ -4146,6 +4408,7 @@ void main() {
       ..failWith = const SshEvent(
         kind: SshEventKind.failed,
         secretForKey: false,
+        mayPass: true,
         error: 'jump host bastion: could not find a server called bastion.example',
         errorTitle: 'Couldn\'t connect to the jump host bastion.example',
         errorHint: 'Check the hostname for typos, and that this device is online (or on the VPN the server needs).',

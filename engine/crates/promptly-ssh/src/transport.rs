@@ -3,12 +3,13 @@
 
 use std::io::{self, Read};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use promptly_session::Transport;
 use promptly_term::TermSize;
 use russh::client::Msg;
 use russh::ChannelMsg;
-use tokio::sync::mpsc as tmpsc;
+use tokio::sync::{mpsc as tmpsc, Notify};
 
 use crate::forward::Connection;
 use crate::runtime;
@@ -21,6 +22,9 @@ enum Cmd {
 
 pub struct SshTransport {
     cmd: tmpsc::UnboundedSender<Cmd>,
+    /// Closing does not wait its turn behind what was typed: a server that
+    /// takes no more input would never get to it.
+    closing: Arc<Notify>,
     exit: Arc<Mutex<Option<i32>>>,
     connection: Arc<Connection>,
 }
@@ -29,6 +33,9 @@ pub struct SshTransport {
 /// falls behind (`cat` of a big file), the connection stops reading and
 /// the server is held back, rather than the output piling up in memory.
 const QUEUED_PACKETS: usize = 64;
+
+/// How long a server gets to take what was typed before the tab closed.
+const LAST_WORDS: Duration = Duration::from_secs(1);
 
 /// Output from the server, readable with blocking reads. Returns 0 (EOF)
 /// once the channel closes. Not to be read from inside the async runtime.
@@ -69,35 +76,50 @@ impl SshTransport {
         });
 
         let conn = connection.clone();
+        let closing = Arc::new(Notify::new());
+        let asked_to_close = closing.clone();
         runtime().spawn(async move {
-            while let Some(cmd) = cmd_rx.recv().await {
-                match cmd {
-                    Cmd::Data(bytes) => {
-                        if write_half.data(&bytes[..]).await.is_err() {
-                            // The connection has gone; its forwards go too,
-                            // since no Close will reach this task now.
-                            conn.disconnect().await;
-                            break;
+            // Ends with whether to disconnect.
+            let writing = async {
+                while let Some(cmd) = cmd_rx.recv().await {
+                    match cmd {
+                        Cmd::Data(bytes) => {
+                            if write_half.data(&bytes[..]).await.is_err() {
+                                // The connection has gone; its forwards go
+                                // too, since no Close will come now.
+                                return true;
+                            }
+                        }
+                        Cmd::Resize(cols, rows) => {
+                            let _ = write_half
+                                .window_change(u32::from(cols), u32::from(rows), 0, 0)
+                                .await;
+                        }
+                        Cmd::Close => {
+                            let _ = write_half.eof().await;
+                            let _ = write_half.close().await;
+                            return true;
                         }
                     }
-                    Cmd::Resize(cols, rows) => {
-                        let _ = write_half
-                            .window_change(u32::from(cols), u32::from(rows), 0, 0)
-                            .await;
-                    }
-                    Cmd::Close => {
-                        let _ = write_half.eof().await;
-                        let _ = write_half.close().await;
-                        conn.disconnect().await;
-                        break;
-                    }
                 }
+                false
+            };
+            tokio::pin!(writing);
+            let disconnect = tokio::select! {
+                done = &mut writing => done,
+                () = asked_to_close.notified() => {
+                    tokio::time::timeout(LAST_WORDS, writing).await.unwrap_or(true)
+                }
+            };
+            if disconnect {
+                conn.disconnect().await;
             }
         });
 
         (
             Self {
                 cmd: cmd_tx,
+                closing,
                 exit,
                 connection,
             },
@@ -136,6 +158,7 @@ impl Transport for SshTransport {
 
     fn close(&mut self) {
         let _ = self.cmd.send(Cmd::Close);
+        self.closing.notify_one();
     }
 }
 
@@ -220,5 +243,111 @@ mod tests {
         let mut buf = vec![0u8; 64 * 1024];
         assert_eq!(r.read(&mut buf).unwrap(), 64 * 1024);
         assert!(tx.try_send(vec![b'x']).is_ok(), "room again once read");
+    }
+
+    /// A server that lets anyone in and opens a shell, then takes no input:
+    /// the first text it gets keeps it busy for good.
+    fn deaf_server(window_size: u32) -> u16 {
+        use russh::server::{self, Auth, ChannelOpenHandle, Msg, Session};
+        use russh::{Channel, ChannelId};
+
+        struct Deaf;
+        impl server::Handler for Deaf {
+            type Error = russh::Error;
+            async fn auth_none(&mut self, _user: &str) -> Result<Auth, Self::Error> {
+                Ok(Auth::Accept)
+            }
+            async fn channel_open_session(
+                &mut self,
+                _channel: Channel<Msg>,
+                reply: ChannelOpenHandle,
+                _session: &mut Session,
+            ) -> Result<(), Self::Error> {
+                reply.accept().await;
+                Ok(())
+            }
+            async fn data(
+                &mut self,
+                _channel: ChannelId,
+                _data: &[u8],
+                _session: &mut Session,
+            ) -> Result<(), Self::Error> {
+                std::future::pending().await
+            }
+        }
+
+        let key =
+            russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519)
+                .unwrap();
+        let config = Arc::new(server::Config {
+            keys: vec![key],
+            window_size,
+            ..Default::default()
+        });
+        let listener = runtime()
+            .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+            .unwrap();
+        let port = listener.local_addr().unwrap().port();
+        runtime().spawn(async move {
+            while let Ok((tcp, _)) = listener.accept().await {
+                if let Ok(session) = server::run_stream(config.clone(), tcp, Deaf).await {
+                    tokio::spawn(session);
+                }
+            }
+        });
+        port
+    }
+
+    /// Type more than the server takes, close, and see that the connection
+    /// and its port forward are gone soon after.
+    fn closes_without_the_server(window_size: u32, typed: usize) {
+        use crate::{AuthMethod, ConnectParams, Endpoint, ForwardKind, ForwardSpec};
+
+        let port = deaf_server(window_size);
+        let endpoint = Endpoint::parse(&format!("me@127.0.0.1:{port}")).unwrap();
+        let mut params = ConnectParams::new(endpoint, AuthMethod::Interactive, TermSize::default());
+        params.forwards = vec![ForwardSpec {
+            kind: ForwardKind::Local,
+            bind_host: String::new(),
+            bind_port: 0,
+            target_host: "127.0.0.1".into(),
+            target_port: port,
+            auto: true,
+        }];
+        let (mut transport, _reader) = runtime()
+            .block_on(crate::connect(
+                params,
+                Arc::new(crate::QuietPrompter),
+                Arc::new(crate::testing::TrustAny),
+            ))
+            .unwrap();
+        let connection = transport.connection();
+        let forwarded = connection.forwards()[0].bound_port;
+        for _ in 0..typed / (32 * 1024) {
+            transport.write(&[b'x'; 32 * 1024]).unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(200));
+
+        transport.close();
+        runtime()
+            .block_on(async {
+                tokio::time::timeout(Duration::from_secs(10), connection.ended()).await
+            })
+            .expect("the connection ended");
+        assert!(
+            std::net::TcpStream::connect(("127.0.0.1", forwarded)).is_err(),
+            "the forward stopped listening"
+        );
+    }
+
+    #[test]
+    fn closing_works_while_the_server_takes_no_more_input() {
+        closes_without_the_server(64 * 1024, 1 << 20);
+    }
+
+    #[test]
+    fn closing_works_while_the_network_takes_nothing() {
+        // The server allows it all, so it is the socket that fills up.
+        closes_without_the_server(1 << 30, 1 << 24);
     }
 }

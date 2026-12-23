@@ -1,7 +1,7 @@
 //! The emulator: bytes in, frames out.
 
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use alacritty_terminal::event::{Event, EventListener, WindowSize};
 use alacritty_terminal::grid::{Dimensions, Row, Scroll};
@@ -11,9 +11,11 @@ use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::term::color::Colors;
 use alacritty_terminal::term::search::{RegexIter, RegexSearch};
 use alacritty_terminal::term::{Config, Term, TermDamage, TermMode};
-use alacritty_terminal::vte::ansi::{self, Processor};
+use alacritty_terminal::vte::ansi::{self, Processor, Timeout};
+use memchr::memmem;
 
 use crate::frame::{self, CursorShape, CursorState, Frame, RowUpdate};
+use crate::guard::{clean_title, Guard, MAX_MARKS};
 use crate::palette::{dim, mix, pack, unpack, Palette, Rgb};
 use crate::TermSize;
 
@@ -98,9 +100,51 @@ pub struct Link {
     pub hidden: bool,
 }
 
+/// What [`Emulator::work`] got done.
+#[derive(Debug, Default)]
+pub struct Progress {
+    /// What the program asked for.
+    pub events: Vec<EmulatorEvent>,
+    /// There is output left to work through.
+    pub more: bool,
+}
+
+/// How a synchronized update starts and ends (DEC mode 2026).
+const SYNC_START: &[u8] = b"\x1b[?2026h";
+const SYNC_END: &[u8] = b"\x1b[?2026l";
+
+/// How long an update may hold back output, and how much of it.
+const SYNC_TIMEOUT: Duration = Duration::from_millis(150);
+const SYNC_MAX: usize = 2 * 1024 * 1024;
+
+/// How much output is parsed between two looks at the clock. A few bytes
+/// can ask for a whole screen of work, so it is little.
+const STEP: usize = 256;
+
+/// Tells the parser never to hold output back itself: it would work through
+/// all of it in one go, however long that takes. See [`Emulator::ready`].
+#[derive(Default)]
+struct NeverHold;
+
+impl Timeout for NeverHold {
+    fn set_timeout(&mut self, _: Duration) {}
+    fn clear_timeout(&mut self) {}
+    fn pending_timeout(&self) -> bool {
+        false
+    }
+}
+
 pub struct Emulator {
     term: Term<Listener>,
-    parser: Processor,
+    parser: Processor<NeverHold>,
+    guard: Guard,
+    /// Output on its way to the parser: parsed up to `parsed`, and free to
+    /// be parsed up to `ready`.
+    output: Vec<u8>,
+    parsed: usize,
+    ready: usize,
+    /// When the synchronized update in progress is given up on.
+    sync_until: Option<Instant>,
     events: Listener,
     palette: Palette,
     size: TermSize,
@@ -129,6 +173,11 @@ impl Emulator {
         Self {
             term,
             parser: Processor::new(),
+            guard: Guard::default(),
+            output: Vec::new(),
+            parsed: 0,
+            ready: 0,
+            sync_until: None,
             events,
             palette,
             size,
@@ -408,43 +457,116 @@ impl Emulator {
         self.force_full = true;
     }
 
-    /// Feed bytes from the program. Returns what the program asked for.
+    /// Take bytes from the program and work through them, however long that
+    /// takes. Returns what the program asked for.
     pub fn feed(&mut self, bytes: &[u8]) -> Vec<EmulatorEvent> {
+        self.push(bytes);
+        self.work(Duration::MAX).events
+    }
+
+    /// Take bytes from the program, for [`Emulator::work`] to go through.
+    pub fn push(&mut self, bytes: &[u8]) {
         // A synchronized update that ran out of time ends before more
-        // output lands, or the parser would go on holding everything back.
-        if self.sync_deadline().is_some_and(|d| d <= Instant::now()) {
-            self.parser.stop_sync(&mut self.term);
+        // output lands, or that would be held back with it.
+        self.end_stalled_sync(Instant::now());
+        self.guard.filter(bytes, self.size, &mut self.output);
+    }
+
+    /// Work through the output taken so far for about `time`. A program can
+    /// ask for a lot of work in a few bytes, so whoever shares the emulator
+    /// should let others have it before going on with what is left.
+    pub fn work(&mut self, time: Duration) -> Progress {
+        let started = Instant::now();
+        while self.find_ready() {
+            let end = self.ready.min(self.parsed + STEP);
+            self.parser
+                .advance(&mut self.term, &self.output[self.parsed..end]);
+            self.parsed = end;
+            if started.elapsed() >= time {
+                break;
+            }
         }
-        self.parser.advance(&mut self.term, bytes);
-        self.drain_events()
+        let more = self.find_ready();
+        if self.parsed == self.output.len() {
+            self.output.clear();
+            (self.parsed, self.ready) = (0, 0);
+        } else if self.parsed > 64 * 1024 {
+            self.output.drain(..self.parsed);
+            self.ready -= self.parsed;
+            self.parsed = 0;
+        }
+        Progress {
+            events: self.drain_events(),
+            more,
+        }
+    }
+
+    /// Whether there is output to parse now, having looked how far it may
+    /// go. Full-screen programs wrap a redraw in a synchronized update (DEC
+    /// mode 2026) so it lands in one go; until it ends, its output waits.
+    fn find_ready(&mut self) -> bool {
+        while self.parsed == self.ready {
+            let waiting = &self.output[self.ready..];
+            if waiting.is_empty() {
+                return false;
+            }
+            if self.sync_until.is_some() {
+                if let Some(at) = memmem::find(waiting, SYNC_END) {
+                    self.ready += at + SYNC_END.len();
+                } else if waiting.len() > SYNC_MAX {
+                    self.ready = self.output.len();
+                } else {
+                    return false;
+                }
+                self.sync_until = None;
+            } else if waiting.starts_with(SYNC_START) {
+                self.ready += SYNC_START.len();
+                self.parsed = self.ready;
+                self.sync_until = Some(Instant::now() + SYNC_TIMEOUT);
+            } else if let Some(at) = memmem::find(waiting, SYNC_START) {
+                self.ready += at;
+            } else {
+                // The start of one may be split between two reads.
+                let split = (1..SYNC_START.len())
+                    .rev()
+                    .find(|n| waiting.ends_with(&SYNC_START[..*n]))
+                    .unwrap_or(0);
+                self.ready = self.output.len() - split;
+                if self.parsed == self.ready {
+                    return false;
+                }
+            }
+        }
+        true
     }
 
     /// When the synchronized update in progress is given up on, or `None`
-    /// when there is none. Full-screen programs wrap a redraw in one (DEC
-    /// mode 2026) so it lands in one go; until it ends, its output is held
-    /// back.
+    /// when there is none.
     pub fn sync_deadline(&self) -> Option<Instant> {
-        self.parser.sync_timeout().sync_timeout()
+        self.sync_until
     }
 
-    /// Show what a synchronized update has drawn so far if it is past its
+    /// Let go of what a synchronized update holds back if it is past its
     /// deadline (the program never said it was done), so the screen does
-    /// not stay frozen. Returns what the held-back output asked for, or
-    /// `None` when nothing was due.
-    pub fn end_stalled_sync(&mut self, now: Instant) -> Option<Vec<EmulatorEvent>> {
-        if !self.sync_deadline().is_some_and(|d| d <= now) {
-            return None;
-        }
-        self.end_sync()
+    /// not stay frozen. [`Emulator::work`] then shows it. Says whether it
+    /// was due.
+    pub fn end_stalled_sync(&mut self, now: Instant) -> bool {
+        self.sync_until.is_some_and(|d| d <= now) && self.end_sync()
     }
 
-    /// Show what a synchronized update has drawn so far, due or not, for
-    /// when the program has ended and will never finish it. `None` when no
+    /// Let go of what a synchronized update holds back, due or not, for
+    /// when the program has ended and will never finish it. False when no
     /// update was in progress.
-    pub fn end_sync(&mut self) -> Option<Vec<EmulatorEvent>> {
-        self.sync_deadline()?;
-        self.parser.stop_sync(&mut self.term);
-        Some(self.drain_events())
+    pub fn end_sync(&mut self) -> bool {
+        self.sync_until.take().is_some_and(|_| {
+            self.ready = self.output.len();
+            true
+        })
+    }
+
+    /// Whether output is left that [`Emulator::work`] could go on with now.
+    pub fn has_work(&mut self) -> bool {
+        self.find_ready()
     }
 
     /// Put back the modes a program may have switched on, keeping the
@@ -454,12 +576,14 @@ impl Emulator {
     /// rewraps on resize, and keeps mouse clicks going to the new shell
     /// instead of selecting text.
     pub fn reset_modes(&mut self) {
-        // Whatever the old program left held back is shown, and what it
-        // asked for is dropped: replies are not for the new program.
-        if self.sync_deadline().is_some() {
-            self.parser.stop_sync(&mut self.term);
-            let _ = self.drain_events();
-        }
+        // Whatever the old program left held back is shown, unless that
+        // takes too long, and what it asked for is dropped: replies are not
+        // for the new program.
+        self.end_sync();
+        let _ = self.work(Duration::from_millis(50));
+        self.output.clear();
+        (self.parsed, self.ready, self.sync_until) = (0, 0, None);
+        self.guard = Guard::default();
         let mut reset: Vec<u8> = Vec::new();
         if self.term.mode().contains(TermMode::ALT_SCREEN) {
             // Back to the primary screen and the cursor saved with it.
@@ -662,7 +786,7 @@ impl Emulator {
             } else if cell.c != ' ' || cell.zerowidth().is_some() {
                 text.push(cell.c);
                 if let Some(zw) = cell.zerowidth() {
-                    text.extend(zw.iter());
+                    text.extend(zw.iter().take(MAX_MARKS));
                 }
             }
 
@@ -765,6 +889,7 @@ impl Emulator {
             match event {
                 Event::PtyWrite(s) => pty.extend_from_slice(s.as_bytes()),
                 Event::Title(t) => {
+                    let t = clean_title(&t);
                     self.title = Some(t.clone());
                     out.push(EmulatorEvent::Title(Some(t)));
                 }
@@ -1458,8 +1583,9 @@ mod tests {
         assert!(e.screen_text().starts_with("first"), "held back for now");
         let deadline = e.sync_deadline().expect("a deadline");
         assert!(deadline <= Instant::now() + std::time::Duration::from_millis(150));
-        assert!(e.end_stalled_sync(Instant::now()).is_none(), "not due yet");
-        let events = e.end_stalled_sync(deadline).expect("due");
+        assert!(!e.end_stalled_sync(Instant::now()), "not due yet");
+        assert!(e.end_stalled_sync(deadline), "due");
+        let events = e.work(Duration::MAX).events;
         assert!(
             events.contains(&EmulatorEvent::Bell),
             "its bell still rings"
@@ -1473,5 +1599,95 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(160));
         e.feed(b" more");
         assert!(e.screen_text().starts_with("third! more"));
+    }
+
+    #[test]
+    fn synchronized_updates_are_found_wherever_reads_split_them() {
+        let output = b"one\x1b[?2026h\rtwo\x1b[?2026l\x1b[?2026h\rsix\x1b[?2026lty";
+        for size in 1..output.len() {
+            let mut e = emu();
+            for part in output.chunks(size) {
+                e.feed(part);
+                let screen = e.screen_text();
+                let shown = screen.lines().next().unwrap().to_string();
+                assert!(
+                    ["", "o", "on", "one", "two", "six", "sixt", "sixty"].contains(&&*shown),
+                    "{shown:?} in reads of {size}"
+                );
+            }
+            assert!(e.screen_text().starts_with("sixty"), "reads of {size}");
+            assert!(e.sync_deadline().is_none());
+        }
+        // One that holds back too much is let go.
+        let mut e = emu();
+        e.feed(b"\x1b[?2026h");
+        e.feed(&vec![b'x'; SYNC_MAX + 1]);
+        assert!(e.sync_deadline().is_none());
+        assert!(e.screen_text().starts_with("xxx"));
+    }
+
+    #[test]
+    fn work_stops_when_its_time_is_up_and_goes_on_later() {
+        let mut e = emu();
+        e.push(&b"line\r\n".repeat(1000));
+        e.push(b"last\x07");
+        let mut turns = 0;
+        let mut events = Vec::new();
+        loop {
+            let progress = e.work(Duration::ZERO);
+            events.extend(progress.events);
+            turns += 1;
+            if !progress.more {
+                break;
+            }
+        }
+        assert!(turns > 10, "{turns}");
+        assert_eq!(events, [EmulatorEvent::Bell]);
+        assert!(e.screen_text().trim_end().ends_with("last"));
+        assert!(!e.work(Duration::ZERO).more);
+    }
+
+    #[test]
+    fn a_few_bytes_cannot_ask_for_much_work_or_memory() {
+        let size = TermSize::new(200, 60);
+        // Each repeated for 16 KB. Without limits the first takes
+        // seconds and the last hundreds of megabytes.
+        for sequence in [
+            "x\x1b[65535b",
+            "\x1b[3g\x1b[200G\x1b[65535Z",
+            "\x1b[3g\x1b[G\x1b[65535I",
+            "\u{301}\x1b[65535b",
+            "\x1b[22;0t",
+        ] {
+            let mut e = Emulator::new(size, Palette::promptly_dark());
+            e.feed(format!("e\x1b]0;{}\x07", "t".repeat(60_000)).as_bytes());
+            e.push(&sequence.as_bytes().repeat(16 * 1024 / sequence.len()));
+            let mut longest = Duration::ZERO;
+            loop {
+                let started = Instant::now();
+                let more = e.work(Duration::from_millis(8)).more;
+                longest = longest.max(started.elapsed());
+                if !more {
+                    break;
+                }
+            }
+            // Generous, for a slow machine and a build without optimising.
+            assert!(
+                longest < Duration::from_millis(250),
+                "{sequence:?}: {longest:?}"
+            );
+            let frame = e.frame();
+            assert!(frame.title.unwrap().len() <= 256);
+            let widest = frame.rows_changed.iter().flat_map(|r| &r.glyphs);
+            assert!(widest.map(|g| g.chars().count()).max().unwrap() <= 1 + MAX_MARKS);
+        }
+    }
+
+    #[test]
+    fn a_title_cannot_disguise_itself() {
+        let mut e = emu();
+        let events = e.feed("\x1b]0;prod\u{202e}bd\u{200b}\x07".as_bytes());
+        assert_eq!(events, [EmulatorEvent::Title(Some("prodbd".into()))]);
+        assert_eq!(e.frame().title.as_deref(), Some("prodbd"));
     }
 }

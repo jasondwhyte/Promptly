@@ -190,6 +190,8 @@ class _InstallKeyDialogState extends ConsumerState<InstallKeyDialog> {
                 onChanged: _busy
                     ? null
                     : (v) => setState(() {
+                          // A password typed for one host is not for another.
+                          if (v != _hostId) _password.clear();
                           _hostId = v;
                           _done = null;
                           _error = null;

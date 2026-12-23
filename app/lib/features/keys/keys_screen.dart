@@ -434,6 +434,9 @@ class _ImportDialogState extends ConsumerState<_ImportDialog> {
             TextField(
               key: const Key('key-text'),
               controller: _key,
+              autocorrect: false,
+              smartDashesType: SmartDashesType.disabled,
+              smartQuotesType: SmartQuotesType.disabled,
               maxLines: 6,
               style: monoStyle(context, size: 12),
               decoration: const InputDecoration(

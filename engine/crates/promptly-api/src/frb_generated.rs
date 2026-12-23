@@ -1717,7 +1717,7 @@ fn wire__crate__api__ssh__ssh_exec_impl(
     rust_vec_len_: i32,
     data_len_: i32,
 ) {
-    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_async::<flutter_rust_bridge::for_generated::SseCodec, _, _, _>(
         flutter_rust_bridge::for_generated::TaskInfo {
             debug_name: "ssh_exec",
             port: Some(port_),
@@ -1737,15 +1737,21 @@ fn wire__crate__api__ssh__ssh_exec_impl(
             let api_command = <String>::sse_decode(&mut deserializer);
             let api_timeout_seconds = <u32>::sse_decode(&mut deserializer);
             deserializer.end();
-            move |context| {
-                transform_result_sse::<_, ()>((move || {
-                    let output_ok = Ok::<_, ()>(crate::api::ssh::ssh_exec(
-                        api_request,
-                        api_command,
-                        api_timeout_seconds,
-                    ))?;
-                    std::result::Result::Ok(output_ok)
-                })())
+            move |context| async move {
+                transform_result_sse::<_, ()>(
+                    (move || async move {
+                        let output_ok = Ok::<_, ()>(
+                            crate::api::ssh::ssh_exec(
+                                api_request,
+                                api_command,
+                                api_timeout_seconds,
+                            )
+                            .await,
+                        )?;
+                        std::result::Result::Ok(output_ok)
+                    })()
+                    .await,
+                )
             }
         },
     )
@@ -1822,7 +1828,7 @@ fn wire__crate__api__ssh__ssh_install_public_key_impl(
     rust_vec_len_: i32,
     data_len_: i32,
 ) {
-    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_async::<flutter_rust_bridge::for_generated::SseCodec, _, _, _>(
         flutter_rust_bridge::for_generated::TaskInfo {
             debug_name: "ssh_install_public_key",
             port: Some(port_),
@@ -1841,12 +1847,16 @@ fn wire__crate__api__ssh__ssh_install_public_key_impl(
             let api_request = <crate::api::ssh::SshConnectRequest>::sse_decode(&mut deserializer);
             let api_public_key = <String>::sse_decode(&mut deserializer);
             deserializer.end();
-            move |context| {
-                transform_result_sse::<_, String>((move || {
-                    let output_ok =
-                        crate::api::ssh::ssh_install_public_key(api_request, api_public_key)?;
-                    std::result::Result::Ok(output_ok)
-                })())
+            move |context| async move {
+                transform_result_sse::<_, String>(
+                    (move || async move {
+                        let output_ok =
+                            crate::api::ssh::ssh_install_public_key(api_request, api_public_key)
+                                .await?;
+                        std::result::Result::Ok(output_ok)
+                    })()
+                    .await,
+                )
             }
         },
     )
@@ -4117,6 +4127,7 @@ impl SseDecode for crate::api::ssh::SshEvent {
         let mut var_error = <Option<String>>::sse_decode(deserializer);
         let mut var_errorTitle = <Option<String>>::sse_decode(deserializer);
         let mut var_errorHint = <Option<String>>::sse_decode(deserializer);
+        let mut var_mayPass = <bool>::sse_decode(deserializer);
         return crate::api::ssh::SshEvent {
             kind: var_kind,
             step: var_step,
@@ -4130,6 +4141,7 @@ impl SseDecode for crate::api::ssh::SshEvent {
             error: var_error,
             error_title: var_errorTitle,
             error_hint: var_errorHint,
+            may_pass: var_mayPass,
         };
     }
 }
@@ -5209,6 +5221,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::ssh::SshEvent {
             self.error.into_into_dart().into_dart(),
             self.error_title.into_into_dart().into_dart(),
             self.error_hint.into_into_dart().into_dart(),
+            self.may_pass.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -6504,6 +6517,7 @@ impl SseEncode for crate::api::ssh::SshEvent {
         <Option<String>>::sse_encode(self.error, serializer);
         <Option<String>>::sse_encode(self.error_title, serializer);
         <Option<String>>::sse_encode(self.error_hint, serializer);
+        <bool>::sse_encode(self.may_pass, serializer);
     }
 }
 

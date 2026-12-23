@@ -329,6 +329,9 @@ class _HostsScreenState extends ConsumerState<HostsScreen> {
               padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
               child: TextField(
                 controller: _search,
+                autocorrect: false,
+                smartDashesType: SmartDashesType.disabled,
+                smartQuotesType: SmartQuotesType.disabled,
                 onChanged: _onChanged,
                 style: monoStyle(context, size: 14),
                 decoration: InputDecoration(
