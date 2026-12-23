@@ -1212,6 +1212,21 @@ class MemoryFs extends Fs {
   Future<void> chmod(String path, int mode) async => calls.add('chmod $path');
 }
 
+/// Commands run on hosts end when a test says so.
+class SlowExecEngine extends FakeEngine {
+  final started = <String>[];
+  final pending = <String, Completer<SshExecResult>>{};
+
+  void finish(String host) =>
+      pending.remove(host)!.complete(const SshExecResult(output: 'up', exitCode: 0, timedOut: false, error: null));
+
+  @override
+  Future<SshExecResult> sshExec(SshConnectRequest request, String command, int timeoutSeconds) {
+    started.add(request.host);
+    return (pending[request.host] = Completer()).future;
+  }
+}
+
 /// A desktop-sized window, so the Sessions tab shows the workspace and the
 /// menu bar appears. Reset after the test.
 void desktopWindow(WidgetTester tester) {
@@ -2731,6 +2746,49 @@ void main() {
     expect(find.textContaining('up 3 days'), findsOneWidget);
     expect(find.text('Exit 0'), findsOneWidget);
     expect(find.textContaining('host key is trusted'), findsOneWidget);
+  });
+
+  testWidgets('a snippet runs on eight hosts at a time, and on every host in the end', (tester) async {
+    tester.view.physicalSize = const Size(1000, 2000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final engine = SlowExecEngine();
+    engine.records['hosts'] = {
+      for (var i = 10; i < 20; i++) 'h$i': hostJson('h$i', 'web-$i', auth: '{"kind":"agent"}'),
+    };
+    engine.records['snippets'] = {'s1': snippetJson('s1', 'Uptime', 'uptime')};
+    await tester.pumpWidget(app(engine));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Snippets').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Snippet actions'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Run on hosts…'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('run-select-all')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('run-on-hosts-go')));
+    await tester.pump();
+    expect(engine.started, [for (var i = 10; i < 18; i++) 'web-$i.example']);
+    expect(find.text('Waiting for its turn…'), findsNWidgets(2));
+
+    engine.finish('web-13.example');
+    await tester.pump();
+    await tester.pump();
+    expect(engine.started.last, 'web-18.example');
+    expect(find.text('Waiting for its turn…'), findsOneWidget);
+    expect(find.text('Exit 0'), findsOneWidget);
+
+    // Leaving the screen does not leave the last host out.
+    await tester.tap(find.byTooltip('Back'));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    engine.finish('web-10.example');
+    await tester.pump();
+    expect(engine.started.last, 'web-19.example');
+    expect(engine.started, hasLength(10));
+    [...engine.pending.keys].forEach(engine.finish);
+    await tester.pumpAndSettle();
   });
 
   testWidgets('Ctrl+Shift+F opens the search bar, which counts matches and closes with Escape', (tester) async {

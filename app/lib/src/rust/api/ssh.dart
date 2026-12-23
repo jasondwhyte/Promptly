@@ -23,6 +23,9 @@ Stream<SshEvent> sshConnectEvents({required int attemptId}) =>
 /// Connect with the request's stored login, run `command` without a
 /// terminal, and return what it printed. Unattended: a host key not yet
 /// trusted, or a login that needs typing, is an error that says what to do.
+///
+/// Async, like the other unattended run below: waiting for a slow host then
+/// takes none of the few threads that every other call from the app needs.
 Future<SshExecResult> sshExec({
   required SshConnectRequest request,
   required String command,

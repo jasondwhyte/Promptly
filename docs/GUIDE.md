@@ -594,7 +594,7 @@ To run the same command on several servers and compare the results:
 2. Tick the hosts to run it on, or tap **Select all**.
 3. Tap **Run on** (the button shows how many hosts you picked), and fill in any variables once for all of them.
 
-Each host runs the command with its saved login, without opening a terminal, and shows what it printed and its exit code. A command still running after 60 seconds is stopped, and you see what it printed by then.
+Each host runs the command with its saved login, without opening a terminal, and shows what it printed and its exit code. A command still running after 60 seconds is stopped, and you see what it printed by then. Up to eight hosts run at the same time, and the others wait for their turn. They all get it, even if you leave the screen, but then their results aren't kept.
 
 A host can only take part if it can log in without you: with a saved password, a key, the agent, or no login at all. Promptly also needs to have seen its host key before, so connect to a new server once in the terminal first. Hosts that can't take part say why.
 

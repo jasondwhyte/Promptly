@@ -1714,7 +1714,7 @@ fn wire__crate__api__ssh__ssh_exec_impl(
     rust_vec_len_: i32,
     data_len_: i32,
 ) {
-    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_async::<flutter_rust_bridge::for_generated::SseCodec, _, _, _>(
         flutter_rust_bridge::for_generated::TaskInfo {
             debug_name: "ssh_exec",
             port: Some(port_),
@@ -1734,15 +1734,21 @@ fn wire__crate__api__ssh__ssh_exec_impl(
             let api_command = <String>::sse_decode(&mut deserializer);
             let api_timeout_seconds = <u32>::sse_decode(&mut deserializer);
             deserializer.end();
-            move |context| {
-                transform_result_sse::<_, ()>((move || {
-                    let output_ok = Ok::<_, ()>(crate::api::ssh::ssh_exec(
-                        api_request,
-                        api_command,
-                        api_timeout_seconds,
-                    ))?;
-                    std::result::Result::Ok(output_ok)
-                })())
+            move |context| async move {
+                transform_result_sse::<_, ()>(
+                    (move || async move {
+                        let output_ok = Ok::<_, ()>(
+                            crate::api::ssh::ssh_exec(
+                                api_request,
+                                api_command,
+                                api_timeout_seconds,
+                            )
+                            .await,
+                        )?;
+                        std::result::Result::Ok(output_ok)
+                    })()
+                    .await,
+                )
             }
         },
     )
@@ -1819,7 +1825,7 @@ fn wire__crate__api__ssh__ssh_install_public_key_impl(
     rust_vec_len_: i32,
     data_len_: i32,
 ) {
-    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_async::<flutter_rust_bridge::for_generated::SseCodec, _, _, _>(
         flutter_rust_bridge::for_generated::TaskInfo {
             debug_name: "ssh_install_public_key",
             port: Some(port_),
@@ -1838,12 +1844,16 @@ fn wire__crate__api__ssh__ssh_install_public_key_impl(
             let api_request = <crate::api::ssh::SshConnectRequest>::sse_decode(&mut deserializer);
             let api_public_key = <String>::sse_decode(&mut deserializer);
             deserializer.end();
-            move |context| {
-                transform_result_sse::<_, String>((move || {
-                    let output_ok =
-                        crate::api::ssh::ssh_install_public_key(api_request, api_public_key)?;
-                    std::result::Result::Ok(output_ok)
-                })())
+            move |context| async move {
+                transform_result_sse::<_, String>(
+                    (move || async move {
+                        let output_ok =
+                            crate::api::ssh::ssh_install_public_key(api_request, api_public_key)
+                                .await?;
+                        std::result::Result::Ok(output_ok)
+                    })()
+                    .await,
+                )
             }
         },
     )
