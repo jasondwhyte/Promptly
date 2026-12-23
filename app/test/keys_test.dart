@@ -10,7 +10,7 @@ import 'package:promptly/features/hosts/repositories.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 import 'app_lock_test.dart' show FakeAuthenticator;
-import 'widget_test.dart' show FakeEngine, app, appWith, hostJson, scrollTap, tapVisible;
+import 'widget_test.dart' show FakeEngine, app, appWith, hostJson, scrollTap, tapVisible, withoutAndroid;
 
 /// A key whose text is locked behind FakeEngine.lockedPassphrase, used by
 /// host h1.
@@ -239,6 +239,7 @@ void main() {
       return null;
     });
     addTearDown(() => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, null));
+    withoutAndroid(tester);
     await tester.pumpWidget(app(engine));
     await tester.pumpAndSettle();
     await openKeyMenu(tester, 'Show public key as QR code');
@@ -302,6 +303,7 @@ void main() {
       return null;
     });
     addTearDown(() => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, null));
+    withoutAndroid(tester);
     final auth = FakeAuthenticator(answer: false);
     await tester.pumpWidget(appWith(engine, authenticator: auth));
     await tester.pumpAndSettle();
@@ -422,6 +424,7 @@ void main() {
       return null;
     });
     addTearDown(() => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, null));
+    withoutAndroid(tester);
     final saved = <String>[];
     await tester.pumpWidget(appWith(
       engine,
@@ -530,6 +533,7 @@ void main() {
       return null;
     });
     addTearDown(() => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, null));
+    withoutAndroid(tester);
     await tester.pumpWidget(app(engine));
     await tester.pumpAndSettle();
     await openSync(tester);
