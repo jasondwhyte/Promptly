@@ -158,8 +158,8 @@ Flutter's Gradle plugin asks for), a JDK 17 or newer, and the Rust targets
 by `app/android/key.properties` when that file exists (make the key once
 with `tools/android-keystore.sh`), else with the debug key, so a build for
 testing always comes out. CI builds both on every push and keeps them as
-the `promptly-android` artifact; the four `ANDROID_*` repository secrets,
-when set, make CI sign with the upload key. On a phone the terminal takes
+the `promptly-android` artifact, signed with the debug key; only a release
+gets the upload key (see DISTRIBUTION.md). On a phone the terminal takes
 text from the system keyboard and shows a bar of the keys phones lack
 (Esc, Tab, sticky Ctrl and Alt, arrows, and the shell's punctuation).
 
@@ -185,12 +185,14 @@ and the Play listing point at.
 3. Commit, tag and push the tag: `git commit -am "Release 1.0.1" && git tag v1.0.1 && git push origin main v1.0.1`.
 4. The Release workflow builds the Linux tarball and `.deb`, the Windows
    zip, and the Android APK and app bundle (signed with the upload key
-   when the `ANDROID_*` secrets are set), writes `SHA256SUMS`, and opens a
-   **draft** release with the changelog section as its notes. Try the
-   builds, then publish the draft.
+   when the `release` environment has the `ANDROID_*` secrets), writes
+   `SHA256SUMS`, and opens a **draft** release with the changelog section as
+   its notes. Try the builds, then publish the draft.
 
 `make package-linux` makes the tarball and `.deb` locally from the release
-bundle, into `dist/`.
+bundle, into `dist/`. They need the C library of the system they were built
+on, or a newer one, so CI and the release build them on Ubuntu 22.04, the
+oldest the app is for.
 
 ## Conventions
 

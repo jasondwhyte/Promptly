@@ -44,13 +44,18 @@ Future<(FakeEngine, TerminalController)> pumpBar(WidgetTester tester, List<Strin
 
 void main() {
   group('what the bar keys send', () {
-    test('arrows follow the cursor-key mode when nothing is held', () {
+    test('arrows, Home and End follow the cursor-key mode when nothing is held', () {
       expect(barKeySequence('up'), esc('[A'));
       expect(barKeySequence('down'), esc('[B'));
       expect(barKeySequence('right'), esc('[C'));
       expect(barKeySequence('left'), esc('[D'));
       expect(barKeySequence('left', appCursor: true), esc('OD'));
       expect(barKeySequence('up', appCursor: true), esc('OA'));
+      expect(barKeySequence('home'), esc('[H'));
+      expect(barKeySequence('end'), esc('[F'));
+      expect(barKeySequence('home', appCursor: true), esc('OH'));
+      expect(barKeySequence('end', appCursor: true), esc('OF'));
+      expect(barKeySequence('home', ctrl: true, appCursor: true), esc('[1;5H'));
     });
 
     test('Ctrl and Alt go into the arrow sequence, as xterm sends them', () {

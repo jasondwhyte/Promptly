@@ -4,7 +4,7 @@ How Promptly reaches people, what each channel costs, and the order we take them
 
 ## The plan
 
-1. **Free first.** Every release goes on GitHub Releases as a Linux tarball and `.deb`, a Windows installer and zip, and an Android APK, built by CI from a tag. Nothing to pay, nothing to sign with a bought certificate.
+1. **Free first.** Every release goes on GitHub Releases as a Linux tarball and `.deb`, a Windows installer and zip, a Mac `.dmg`, and an Android APK once the upload key below is set, built by CI from a tag. Nothing to pay, nothing to sign with a bought certificate.
 2. **Android on Google Play** is the one exception taken early: the developer account is a one-time fee, the store signs the app for us, and the internal and closed testing tracks are the easiest way to get a dozen people trying the phone build.
 3. **Everything that costs money every year waits** until the free builds have been tested on real Linux, Windows and Android hardware: Apple's developer programme (which Mac notarisation, the Mac App Store and anything on an iPhone all need) and a signed Windows installer. A Mac build itself is free to ship; see below.
 4. **If the paid stores happen, they carry a flat one-time price**, about $5, to cover what those listings cost. Same code, same licence; the GitHub builds stay free and there is never a subscription or an in-app purchase.
@@ -40,7 +40,7 @@ How Promptly reaches people, what each channel costs, and the order we take them
 
 ## Signing keys
 
-- **Android:** a keystore we generate once (`tools/android-keystore.sh`) and keep out of the repository. CI reads it from the `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD` secrets; without them a release leaves the Android files out, with a warning, since a build signed with another key can't be installed over the real app. Test builds in CI, and local release builds, use the debug key when there's no keystore. Play App Signing keeps the final key; ours is only the upload key.
+- **Android:** a keystore we generate once (`tools/android-keystore.sh`) and keep out of the repository. The release workflow reads it from the `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD` secrets. They belong to the `release` environment (the repository's Settings, Environments), with *Deployment branches and tags* set to the tag `v*`, and not to the repository, whose secrets every branch's build can read. Without them a release leaves the Android files out, with a warning, since a build signed with another key can't be installed over the real app. Test builds in CI always use the debug key, and local release builds do when there's no keystore. Play App Signing keeps the final key; ours is only the upload key.
 - **macOS:** unsigned (the build tools' own ad-hoc signature) until the developer programme; then a Developer ID certificate kept in CI's secrets, and notarisation in the release workflow.
 - **Windows and Linux:** unsigned for now. Every release ships a `SHA256SUMS` file so anyone can check what they downloaded.
 
