@@ -186,8 +186,11 @@ and the Play listing point at.
 4. The Release workflow builds the Linux tarball and `.deb`, the Windows
    zip, and the Android APK and app bundle (signed with the upload key
    when the `ANDROID_*` secrets are set), writes `SHA256SUMS`, and opens a
-   **draft** release with the changelog section as its notes. Try the
-   builds, then publish the draft.
+   **draft** release with the changelog section as its notes.
+5. On your own computer, `tools/sign-release.sh 1.0.1` signs `SHA256SUMS`
+   and adds the signature to the draft. Promptly doesn't install an update
+   without it.
+6. Try the builds, then publish the draft.
 
 `make package-linux` makes the tarball and `.deb` locally from the release
 bundle, into `dist/`.

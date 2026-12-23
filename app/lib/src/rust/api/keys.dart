@@ -12,6 +12,18 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 GeneratedKey keyGenerate({required SshKeyKind kind, required String comment}) =>
     RustLib.instance.api.crateApiKeysKeyGenerate(kind: kind, comment: comment);
 
+/// Whether a release's list of checksums was signed with one of the release
+/// `keys` (tools/sign-release.sh).
+bool releaseSigned({
+  required List<String> keys,
+  required List<int> sums,
+  required String signature,
+}) => RustLib.instance.api.crateApiKeysReleaseSigned(
+  keys: keys,
+  sums: sums,
+  signature: signature,
+);
+
 /// Read a pasted or imported private key: its type, public half and
 /// whether it needs a passphrase. Accepts OpenSSH, PEM and PuTTY text, and
 /// hands back an OpenSSH conversion of the last two.

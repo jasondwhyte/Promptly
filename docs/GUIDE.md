@@ -108,7 +108,7 @@ Your hosts, keys and settings are kept when you update.
 
 To see whether a new version is out, open **Settings › About Promptly** and tap **Check**. To have Promptly look once a day and tell you, turn on **Settings › About › Check for updates**. It's off until you turn it on; a little after you first open Promptly (after the welcome tour), it asks once whether you'd like it on.
 
-When a new version is out, **Update and restart** downloads it, checks it matches the release, closes Promptly (along with any open sessions), puts the new version in place and opens it again:
+When a new version is out, **Update and restart** downloads it, checks that it is signed with Promptly's own key, closes Promptly (along with any open sessions), puts the new version in place and opens it again:
 
 - **Windows, installed with the installer:** it runs the new installer quietly.
 - **Windows, from the zip:** the button says **Install and restart**. It installs Promptly for your account, with a Start menu entry, and opens the installed copy, which updates itself from then on. Your hosts and settings come along; you can delete the unzipped folder afterwards.

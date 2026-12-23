@@ -40,9 +40,10 @@ How Promptly reaches people, what each channel costs, and the order we take them
 
 ## Signing keys
 
+- **Updates from inside the app:** each release's `SHA256SUMS` is signed on the maker's own computer (`tools/sign-release.sh`) with an SSH key that GitHub never sees. The app has the public half (`release_keys.dart`) and installs an update only when the signature, the version in the file's name and the checksum all fit. So someone who gets into the GitHub account can't push an update to people who already have Promptly. It does not vouch for what CI built: the signature says that these are the files of the draft at the moment of signing.
 - **Android:** a keystore we generate once (`tools/android-keystore.sh`) and keep out of the repository. CI reads it from the `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD` secrets; without them a release leaves the Android files out, with a warning, since a build signed with another key can't be installed over the real app. Test builds in CI, and local release builds, use the debug key when there's no keystore. Play App Signing keeps the final key; ours is only the upload key.
 - **macOS:** unsigned (the build tools' own ad-hoc signature) until the developer programme; then a Developer ID certificate kept in CI's secrets, and notarisation in the release workflow.
-- **Windows and Linux:** unsigned for now. Every release ships a `SHA256SUMS` file so anyone can check what they downloaded.
+- **Windows and Linux:** the programs themselves are unsigned for now. Every release ships a `SHA256SUMS` file so anyone can check what they downloaded.
 
 ## Building for the Mac
 

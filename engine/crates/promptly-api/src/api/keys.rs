@@ -48,6 +48,13 @@ pub fn key_generate(kind: SshKeyKind, comment: String) -> Result<GeneratedKey, S
     })
 }
 
+/// Whether a release's list of checksums was signed with one of the release
+/// `keys` (tools/sign-release.sh).
+#[frb(sync)]
+pub fn release_signed(keys: Vec<String>, sums: Vec<u8>, signature: String) -> bool {
+    promptly_ssh::keys::signed_by_any(&keys, "promptly-release", &sums, &signature)
+}
+
 /// Read a pasted or imported private key: its type, public half and
 /// whether it needs a passphrase. Accepts OpenSSH, PEM and PuTTY text, and
 /// hands back an OpenSSH conversion of the last two.

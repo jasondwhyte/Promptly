@@ -1,6 +1,6 @@
 //! Generating and inspecting SSH keys.
 
-use russh::keys::ssh_key::LineEnding;
+use russh::keys::ssh_key::{LineEnding, SshSig};
 use russh::keys::{self, Algorithm, EcdsaCurve, HashAlg, PrivateKey};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,6 +94,18 @@ pub fn generate(kind: KeyKind, comment: &str) -> Result<Generated, String> {
         public_openssh,
         fingerprint: key.fingerprint(HashAlg::Sha256).to_string(),
     })
+}
+
+/// Whether `signature` is over `message` by one of `keys`, which are public
+/// keys in OpenSSH's one-line form. It is what `ssh-keygen -Y sign -n
+/// <namespace>` writes; one made for another purpose does not count.
+pub fn signed_by_any(keys: &[String], namespace: &str, message: &[u8], signature: &str) -> bool {
+    let Ok(signature) = SshSig::from_pem(signature) else {
+        return false;
+    };
+    keys.iter()
+        .filter_map(|k| keys::PublicKey::from_openssh(k).ok())
+        .any(|k| k.verify(namespace, message, &signature).is_ok())
 }
 
 fn kind_name(algorithm: &Algorithm) -> String {
@@ -288,6 +300,38 @@ fn describe(key: &PrivateKey, encrypted: bool, converted: bool) -> Inspected {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_signature_by_a_listed_key_for_the_same_purpose_counts() {
+        let key = |_| PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap();
+        let [ours, other] = [0, 1].map(key);
+        let public = |k: &PrivateKey| k.public_key().to_openssh().unwrap();
+        let sign = |k: &PrivateKey, purpose: &str| {
+            k.sign(purpose, HashAlg::Sha512, b"sums")
+                .unwrap()
+                .to_pem(LineEnding::LF)
+                .unwrap()
+        };
+        let good = sign(&ours, "release");
+        let both = [public(&other), public(&ours)];
+        assert!(signed_by_any(&both, "release", b"sums", &good));
+        assert!(!signed_by_any(&both, "release", b"other sums", &good));
+        assert!(!signed_by_any(&both[..1], "release", b"sums", &good));
+        assert!(!signed_by_any(&[], "release", b"sums", &good));
+        assert!(!signed_by_any(
+            &both,
+            "release",
+            b"sums",
+            &sign(&ours, "git")
+        ));
+        assert!(!signed_by_any(&both, "release", b"sums", "not a signature"));
+        assert!(!signed_by_any(
+            &["nonsense".into()],
+            "release",
+            b"sums",
+            &good
+        ));
+    }
 
     fn public_of(fixture: &str) -> String {
         let text = std::fs::read_to_string(format!("testdata/{fixture}.pub")).unwrap();

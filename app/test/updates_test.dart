@@ -1,10 +1,13 @@
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:promptly/features/updates/release_keys.dart';
 import 'package:promptly/features/updates/updates.dart';
 
 class _DownloadsTo extends UpdateService {
-  const _DownloadsTo(this.folder);
+  const _DownloadsTo(this.folder, {super.signed});
   final Directory folder;
 
   @override
@@ -30,7 +33,6 @@ void main() {
           'name': 'promptly-1.2.3-windows-x64-setup.exe',
           'browser_download_url': 'https://s',
           'size': 20,
-          'digest': 'sha256:ABC123',
         },
         {'name': 'promptly-1.2.3-linux-x64.tar.gz', 'browser_download_url': 'https://t', 'size': 30},
         {'name': 'promptly_1.2.3_amd64.deb', 'browser_download_url': 'https://d', 'size': 40},
@@ -44,7 +46,6 @@ void main() {
     final installer = r.assetFor(InstallKind.windowsInstaller)!;
     expect(installer.url, 'https://s');
     expect(installer.size, 20);
-    expect(installer.sha256, 'abc123');
     expect(r.assetFor(InstallKind.windowsZip)!.url, 'https://s', reason: 'the zip moves to the installer');
     expect(r.assetFor(InstallKind.linuxTarball)!.url, 'https://t');
     expect(r.assetFor(InstallKind.linuxDeb)!.url, 'https://d');
@@ -178,12 +179,81 @@ void main() {
         socket.destroy();
       });
       final service = _DownloadsTo(Directory('${root.path}/download')..createSync());
-      final asset = ReleaseAsset(name: 'promptly.tar.gz', url: 'http://127.0.0.1:${server.port}/x', size: 100);
+      final url = 'http://127.0.0.1:${server.port}/x';
+      final asset = ReleaseAsset(name: 'promptly.tar.gz', url: url, size: 100);
+      final list = ReleaseAsset(name: 'SHA256SUMS', url: url, size: 100);
+      final signature = ReleaseAsset(name: 'SHA256SUMS.sig', url: url, size: 100);
+      final release = Release(version: '9.0.0', pageUrl: '', assets: [asset, list, signature]);
       await expectLater(
-        service.download(asset, (_) {}),
+        service.download(release, asset, (_) {}),
         throwsA(isA<UpdateError>().having((e) => e.message, 'message', startsWith('The download failed.'))),
       );
       expect(service.folder.existsSync(), isFalse);
+    });
+
+    test('only the file that was signed for this version is taken', () async {
+      final served = <String, String>{};
+      final asked = <String>[];
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      server.listen((request) async {
+        final name = request.uri.pathSegments.last;
+        asked.add(name);
+        request.response.write(served[name]);
+        await request.response.close();
+      });
+      Release release(String version) => Release(version: version, pageUrl: '', assets: [
+            for (final e in served.entries)
+              ReleaseAsset(
+                name: e.key,
+                url: 'http://127.0.0.1:${server.port}/${Uri.encodeComponent(e.key)}',
+                size: utf8.encode(e.value).length,
+              ),
+          ]);
+      const name = 'promptly-9.0.0-linux-x64.tar.gz';
+      final sums = '${sha256.convert(utf8.encode('the app'))}  $name\n';
+      Future<String> download(Map<String, String> files, {String version = '9.0.0', String file = name}) async {
+        served
+          ..clear()
+          ..addAll(files);
+        asked.clear();
+        final service = _DownloadsTo(
+          Directory('${root.path}/download')..createSync(),
+          signed: (keys, list, signature) => utf8.decode(list) == sums && signature == 'by the release key',
+        );
+        final r = release(version);
+        try {
+          final got = await service.download(r, r.assetNamed(file)!, (_) {});
+          final text = got.readAsStringSync();
+          await service.discard(got);
+          return text;
+        } on UpdateError catch (e) {
+          expect(service.folder.existsSync(), isFalse);
+          return e.message;
+        }
+      }
+
+      const signature = 'by the release key';
+      final good = {name: 'the app', 'SHA256SUMS': sums, 'SHA256SUMS.sig': signature};
+      expect(await download(good), 'the app');
+
+      final unsigned = startsWith("This update isn't signed with Promptly's own key");
+      expect(await download({name: 'the app', 'SHA256SUMS': sums}), unsigned, reason: 'no signature');
+      expect(await download({name: 'the app', 'SHA256SUMS.sig': signature}), unsigned, reason: 'no list');
+      expect(await download({...good, 'SHA256SUMS.sig': 'by another'}), unsigned);
+      expect(await download({...good, 'SHA256SUMS': '$sums '}), unsigned, reason: 'a changed list');
+      expect(asked, isNot(contains(name)), reason: 'the update itself is not even fetched');
+      expect(await download(good, version: '9.1.0'), unsigned, reason: 'an older release passed off as a new one');
+      const other = 'promptly-9.0.0-other.tar.gz';
+      expect(await download({...good, other: 'x'}, file: other), unsigned, reason: 'not on the list');
+      expect(await download({...good, name: 'the opp'}), startsWith('The download did not match'));
+    });
+
+    test('there is a key that releases are signed with', () {
+      expect(releaseKeys, isNotEmpty);
+      for (final key in releaseKeys) {
+        expect(key, matches(RegExp(r'^(sk-)?ssh-ed25519(@openssh\.com)? [A-Za-z0-9+/=]+( .+)?$')));
+      }
     });
 
     test('a used download goes, with its folder', () async {

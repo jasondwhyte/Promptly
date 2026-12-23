@@ -1042,7 +1042,7 @@ Future<void> tapVisible(WidgetTester tester, Finder finder) async {
 }
 
 /// GitHub as the update check sees it, without the network.
-class FakeUpdateService implements UpdateService {
+class FakeUpdateService extends UpdateService {
   FakeUpdateService(this.release);
 
   Release? release;
@@ -1059,7 +1059,7 @@ class FakeUpdateService implements UpdateService {
   }
 
   @override
-  Future<File> download(ReleaseAsset asset, void Function(double) onProgress) async {
+  Future<File> download(Release release, ReleaseAsset asset, void Function(double) onProgress) async {
     onProgress(1);
     return File(asset.name);
   }

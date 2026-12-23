@@ -9,8 +9,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/engine/engine.dart';
 import '../../core/version.dart';
+import '../../src/rust/api/keys.dart' as rust;
 import '../sessions/session_manager.dart';
 import '../settings/settings_providers.dart';
+import 'release_keys.dart';
 
 /// Where new versions are published. `releases/latest` skips drafts and
 /// pre-releases, so a tag that is still being tried never shows up here.
@@ -57,14 +59,11 @@ enum InstallKind {
 
 /// One file attached to a release.
 class ReleaseAsset {
-  const ReleaseAsset({required this.name, required this.url, required this.size, this.sha256});
+  const ReleaseAsset({required this.name, required this.url, required this.size});
 
   final String name;
   final String url;
   final int size;
-
-  /// The checksum GitHub records for the upload, when it gives one.
-  final String? sha256;
 }
 
 /// The newest published release, as much of it as the app needs.
@@ -85,6 +84,14 @@ class Release {
     return null;
   }
 
+  /// The file called [name], if the release has it.
+  ReleaseAsset? assetNamed(String name) {
+    for (final a in assets) {
+      if (a.name == name) return a;
+    }
+    return null;
+  }
+
   /// Read GitHub's answer for `releases/latest`. Null when it is not a
   /// release with a version tag (vX.Y.Z).
   static Release? fromGitHub(Object? json) {
@@ -99,15 +106,7 @@ class Release {
         if (a is! Map) continue;
         final name = a['name'], url = a['browser_download_url'], size = a['size'];
         if (name is! String || url is! String || size is! int) continue;
-        final digest = a['digest'];
-        assets.add(
-          ReleaseAsset(
-            name: name,
-            url: url,
-            size: size,
-            sha256: digest is String && digest.startsWith('sha256:') ? digest.substring(7).toLowerCase() : null,
-          ),
-        );
+        assets.add(ReleaseAsset(name: name, url: url, size: size));
       }
     }
     return Release(
@@ -174,7 +173,16 @@ InstallKind _detectInstallKind() {
 
 /// Talks to GitHub. A provider, so tests can stand in for the network.
 class UpdateService {
-  const UpdateService();
+  const UpdateService({this.keys = releaseKeys, this.signed = _signedWith});
+
+  /// The keys a release may be signed with.
+  final List<String> keys;
+
+  /// Whether a list of checksums was signed with one of the keys.
+  final bool Function(List<String> keys, List<int> sums, String signature) signed;
+
+  static bool _signedWith(List<String> keys, List<int> sums, String signature) =>
+      rust.releaseSigned(keys: keys, sums: sums, signature: signature);
 
   static const _timeout = Duration(seconds: 20);
 
@@ -206,13 +214,49 @@ class UpdateService {
     }
   }
 
-  /// Fetch [asset] into a temporary folder, reporting progress from 0 to 1,
-  /// and check it arrived whole.
-  Future<File> download(ReleaseAsset asset, void Function(double) onProgress) async {
+  /// The checksum [asset] has to have, from the release's own list, which
+  /// has to be signed with one of [keys]. GitHub's word is not enough:
+  /// whoever got into the account could put any file there, and a signature
+  /// from an older release could come with it, so the version has to be in
+  /// the name that was signed.
+  Future<String> _signedSum(HttpClient client, Release release, ReleaseAsset asset) async {
+    const unsigned = UpdateError(
+      "This update isn't signed with Promptly's own key, so it was not installed. "
+      "Look on the project's page for what happened before you install it by hand.",
+    );
+    final list = release.assetNamed('SHA256SUMS'), signature = release.assetNamed('SHA256SUMS.sig');
+    if (list == null || signature == null) throw unsigned;
+    final sums = await _small(client, list);
+    if (!signed(keys, sums, utf8.decode(await _small(client, signature), allowMalformed: true))) throw unsigned;
+    if (!RegExp('[-_]${RegExp.escape(release.version)}[-_]').hasMatch(asset.name)) throw unsigned;
+    for (final line in const LineSplitter().convert(utf8.decode(sums, allowMalformed: true))) {
+      final m = RegExp(r'^([0-9a-f]{64}) [ *](.+)$').firstMatch(line);
+      if (m?.group(2) == asset.name) return m!.group(1)!;
+    }
+    throw unsigned;
+  }
+
+  /// A file of a few lines.
+  Future<List<int>> _small(HttpClient client, ReleaseAsset asset) async {
+    final req = await client.getUrl(Uri.parse(asset.url)).timeout(_timeout);
+    final res = await req.close().timeout(_timeout);
+    if (res.statusCode != 200) throw UpdateError('The download failed (${res.statusCode}). Try again later.');
+    final bytes = <int>[];
+    await for (final chunk in res.timeout(_timeout)) {
+      bytes.addAll(chunk);
+      if (bytes.length > 64 * 1024) throw const UpdateError('GitHub sent something unexpected. Try again later.');
+    }
+    return bytes;
+  }
+
+  /// Fetch [asset] of [release] into a temporary folder, reporting progress
+  /// from 0 to 1, and check that it is the file that was signed.
+  Future<File> download(Release release, ReleaseAsset asset, void Function(double) onProgress) async {
     final dir = await downloadFolder();
     final file = File('${dir.path}${Platform.pathSeparator}${asset.name}');
     final client = _client();
     try {
+      final want = await _signedSum(client, release, asset);
       final req = await client.getUrl(Uri.parse(asset.url)).timeout(_timeout);
       final res = await req.close().timeout(_timeout);
       if (res.statusCode != 200) throw UpdateError('The download failed (${res.statusCode}). Try again later.');
@@ -228,8 +272,7 @@ class UpdateService {
         await sink.close();
       }
       if (received != asset.size) throw const UpdateError('The download was cut short. Try again.');
-      final want = asset.sha256;
-      if (want != null && sha256.convert(await file.readAsBytes()).toString() != want) {
+      if (sha256.convert(await file.readAsBytes()).toString() != want) {
         throw const UpdateError('The download did not match the release. Try again.');
       }
       return file;
@@ -547,7 +590,7 @@ class UpdateNotifier extends Notifier<UpdateState> {
     final service = ref.read(updateServiceProvider);
     state = UpdateDownloading(release, 0);
     try {
-      final file = await service.download(asset, (p) {
+      final file = await service.download(release, asset, (p) {
         if (state is UpdateDownloading) state = UpdateDownloading(release, p.clamp(0, 1).toDouble());
       });
       state = UpdateInstalling(release);
